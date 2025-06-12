@@ -1,0 +1,10 @@
+# This project uses only Python standard library modules:
+# - sys
+# - time
+# - json
+# - smtplib
+# - logging
+# - argparse
+# - subprocess
+# - email.header
+# - email.mime.text
