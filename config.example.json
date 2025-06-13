@@ -1,21 +1,20 @@
 {
     "system": {
-        "monitor_interval": 60,
-        "notify_threshold": 600
+        "monitor_interval": 60
     },
     "mail_config": {
-        "mail_sender": "xxx@mail.com",
+        "mail_sender": "sender@mail.com",
         "mail_passwd": "mail_passwd",
         "mail_smtp_domain": "smtp.mail.com",
         "mail_smtp_port": 25,
-        "mail_recver": ["xxx@mail.com"]
+        "mail_recver": ["recver@mail.com"]
     },
     "ssh_config": {
-        "ssh_name": {
-            "hostname": "127.0.0.1",
+        "local": {
+            "hostname": "localhost",
             "port": 22,
             "user": "root",
-            "identity_file": "~/id_rsa"
+            "identity_file": "~/.ssh/id_rsa"
         }
     }
 }

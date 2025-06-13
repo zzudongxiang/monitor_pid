@@ -42,11 +42,15 @@ cp config.example.json config.json
 tmux new -s my_session
 ```
 
-2. 启动监控：
+2. 获取pid
+- 可以通过脚本中添加`echo $$`直接打印当前的pid
+- 可以通过`ps aux | grep <command>`查询对应的bashpid
+
+3. 启动监控：
 ```bash
-python monitor_tmux.py <tmux_session>
+python monitor_pid.py <pid>
 # or
-python monitor_tmux.py <ssh_server> <tmux_session>
+python monitor_pid.py <ssh_server> <pid>
 ```
 
 ## 注意事项
