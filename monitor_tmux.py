@@ -4,7 +4,6 @@ import sys
 import time
 import json
 import smtplib
-import logging
 import argparse
 import subprocess
 from email.header import Header
@@ -12,12 +11,6 @@ from email.mime.text import MIMEText
 
 MONITOR_INTERVAL = 60
 NOTIFY_THRESHOLD = 3600
-
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    filename='tmux_monitor.log'
-)
 
 def load_config():
     global MONITOR_INTERVAL, NOTIFY_THRESHOLD
@@ -28,7 +21,7 @@ def load_config():
             NOTIFY_THRESHOLD = config["system"]["notify_threshold"]
             return config
     except Exception as e:
-        logging.error(f"Failed to load config: {e}")
+        print(f"Failed to load config: {e}")
         raise
 
 def get_ssh_command(ssh_name):
@@ -45,24 +38,29 @@ def get_ssh_command(ssh_name):
 
 def check_tmux_session(session_id, ssh_name=None):
     try:
-        if ssh_name:
-            ssh_cmd = get_ssh_command(ssh_name)
-            has_session_cmd = ssh_cmd + ['tmux', 'has-session', '-t', session_id]
-            list_panes_cmd = ssh_cmd + ['tmux', 'list-panes', '-t', session_id, '-F', '#{pane_active}']
-            result = subprocess.run(has_session_cmd, capture_output=True, text=True)
-            if result.returncode != 0:
-                return False
-            
-            result = subprocess.run(list_panes_cmd, capture_output=True, text=True)
-            return len(result.stdout.strip()) > 0
-        else:
-            result = subprocess.run(['tmux', 'has-session', '-t', session_id], capture_output=True, text=True)
-            if result.returncode != 0:
-                return False
-            result = subprocess.run(['tmux', 'list-panes', '-t', session_id, '-F', '#{pane_active}'], capture_output=True, text=True)
-            return len(result.stdout.strip()) > 0
+        cmd_prefix = get_ssh_command(ssh_name) if ssh_name else []
+        # 1. 检查session是否存在
+        has_session_cmd = cmd_prefix + ['tmux', 'has-session', '-t', session_id]
+        result = subprocess.run(has_session_cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            return False
+        # 2. 获取所有pane_id
+        list_panes_cmd = cmd_prefix + ['tmux', 'list-panes', '-t', session_id, '-F', '#{pane_id}']
+        result = subprocess.run(list_panes_cmd, capture_output=True, text=True)
+        pane_ids = result.stdout.strip().splitlines()
+        for pane_id in pane_ids:
+            get_pid_cmd = cmd_prefix + ['tmux', 'display-message', '-p', '-t', pane_id, '#{pane_pid}']
+            pid_result = subprocess.run(get_pid_cmd, capture_output=True, text=True)
+            pane_pid = pid_result.stdout.strip()
+            if not pane_pid or not pane_pid.isdigit():
+                continue
+            pgrep_cmd = cmd_prefix + ['pgrep', '-P', pane_pid]
+            pgrep_result = subprocess.run(pgrep_cmd, capture_output=True, text=True)
+            if pgrep_result.returncode == 0 and pgrep_result.stdout.strip():
+                return True
+        return False
     except Exception as e:
-        logging.error(f"Error checking tmux session: {e}")
+        print(f"Error checking tmux session: {e}")
         return False
 
 def send_email(config, subject, content):
@@ -75,9 +73,9 @@ def send_email(config, subject, content):
             server.starttls()
             server.login(config['mail_config']['mail_sender'], config['mail_config']['mail_passwd'])
             server.send_message(msg)
-        logging.info("Email sent successfully")
+        print("Email sent successfully")
     except Exception as e:
-        logging.error(f"Failed to send email: {e}")
+        print(f"Failed to send email: {e}")
 
 def validate_session_id(session_id, ssh_name=None):
     if ssh_name:
@@ -104,25 +102,22 @@ def main():
     config = load_config()
 
     location = f"远程服务器 {args.ssh_name}" if args.ssh_name else "本地"
-    logging.info(f"Starting tmux session monitor for session {session_id} on {location}")
-    print(f"开始监控{location}上的tmux会话 {session_id}，按Ctrl+C停止监控")
+    print(f"开始监控{location}上的tmux会话{session_id}, 按Ctrl+C停止监控")
 
     try:
         start_monitor_time = time.time()
         while True:
             if not check_tmux_session(session_id, args.ssh_name):
-                logging.warning(f"Tmux session {session_id} on {location} is not running")
+                print(f"{location}上的tmux会话{session_id}已停止运行")
                 if time.time() - start_monitor_time > NOTIFY_THRESHOLD:
-                    subject = f"警告：{location}上的Tmux会话 {session_id} 已停止运行"
-                    content = f"{location}上的Tmux会话 {session_id} 中的任务已经停止运行，请检查！"
+                    subject = f"警告：{location}上的tmux会话{session_id}已停止运行"
+                    content = f"{location}上的tmux会话{session_id}中的任务已经停止运行，请检查！"
                     send_email(config, subject, content)
-                else:
-                    logging.info(f"Tmux session {session_id} on {location} is not running")
-                    break
+                    print(f"邮件已发送至: {config['mail_config']['mail_recver']}")
+                break
             time.sleep(MONITOR_INTERVAL)
     except KeyboardInterrupt:
         print("\n停止监控")
-        logging.info("Monitoring stopped by user")
         sys.exit(0)
 
 if __name__ == "__main__":
