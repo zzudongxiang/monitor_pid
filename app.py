@@ -18,8 +18,8 @@ class Monitor(db.Model):
     pid = db.Column(db.String(20), nullable=False)
     ssh_name = db.Column(db.String(50))
     is_active = db.Column(db.Boolean, default=True)
-    last_check = db.Column(db.DateTime, default=datetime.utcnow)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    last_check = db.Column(db.DateTime, default=datetime.now)
+    created_at = db.Column(db.DateTime, default=datetime.now)
 
 def load_config():
     try:
@@ -76,7 +76,7 @@ def monitor_thread():
             
             for monitor in monitors:
                 is_alive = check_pid_alive(monitor.pid, monitor.ssh_name)
-                monitor.last_check = datetime.utcnow()
+                monitor.last_check = datetime.now()
                 
                 if not is_alive:
                     location = f"远程服务器{monitor.ssh_name}" if monitor.ssh_name else "本地"
