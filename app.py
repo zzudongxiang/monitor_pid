@@ -35,6 +35,7 @@ class User(db.Model):
 class Monitor(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     pid = db.Column(db.String(20), nullable=False)
+    alias = db.Column(db.String(100))  # Add alias field
     ssh_name = db.Column(db.String(50))
     is_active = db.Column(db.Boolean, default=True)
     last_check = db.Column(db.DateTime, default=datetime.now)
@@ -171,7 +172,7 @@ def index():
         session.pop('user_id', None)
         return redirect(url_for('login'))
     
-    monitors = Monitor.query.filter_by(user_id=user.id).all()
+    monitors = Monitor.query.filter_by(user_id=user.id).order_by(Monitor.created_at.desc()).all()
     ssh_names = []
     if user.ssh_configs:
         try:
@@ -206,6 +207,7 @@ def add_monitor():
     data = request.json
     pid = data.get('pid')
     ssh_name = data.get('ssh_name')
+    alias = data.get('alias')  # Get alias from request
 
     if not pid:
         return jsonify({'error': 'PID is required'}), 400
@@ -225,7 +227,17 @@ def add_monitor():
         if existing:
             return jsonify({'error': '该进程已经在监控中'}), 400
 
-        monitor = Monitor(pid=pid, ssh_name=ssh_name, start_time=datetime.now(), user_id=user.id)
+        # Generate default alias if not provided
+        if not alias:
+            alias = f"{ssh_name or 'local'}_{pid}"
+
+        monitor = Monitor(
+            pid=pid,
+            ssh_name=ssh_name,
+            alias=alias,
+            start_time=datetime.now(),
+            user_id=user.id
+        )
         db.session.add(monitor)
         db.session.commit()
         return jsonify({'message': '监控添加成功'})
