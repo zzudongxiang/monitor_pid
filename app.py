@@ -34,12 +34,23 @@ def get_ssh_command(ssh_name):
     if ssh_name not in config["ssh_config"]:
         raise ValueError(f"SSH configuration '{ssh_name}' not found in config.json")
     ssh_config = config["ssh_config"][ssh_name]
-    return [
-        "ssh",
+    
+    cmd = ["ssh"]
+    
+    # Add proxy jump if configured
+    if "proxy_jump" in ssh_config:
+        proxy_config = config["ssh_config"][ssh_config["proxy_jump"]]
+        proxy_jump = f"{proxy_config['user']}@{proxy_config['hostname']}:{proxy_config['port']}"
+        cmd.extend(["-J", proxy_jump])
+    
+    # Add identity file and port
+    cmd.extend([
         "-i", ssh_config["identity_file"],
         "-p", str(ssh_config["port"]),
         f"{ssh_config['user']}@{ssh_config['hostname']}"
-    ]
+    ])
+    
+    return cmd
 
 def check_pid_alive(pid, ssh_name=None):
     try:
@@ -84,6 +95,7 @@ def monitor_thread():
                     content = f"{location}上的进程{monitor.pid}已经停止运行，请检查！"
                     send_email(config, subject, content)
                     monitor.is_active = False
+                    print(f"[{datetime.now()}] 进程 {monitor.pid} 已停止，设置 is_active=False")
                 
                 db.session.commit()
         
@@ -119,8 +131,23 @@ def add_monitor():
 def remove_monitor(monitor_id):
     monitor = Monitor.query.get_or_404(monitor_id)
     monitor.is_active = False
+    monitor.last_check = datetime.now()
     db.session.commit()
-    return jsonify({'message': 'Monitor removed successfully'})
+    print(f"[{datetime.now()}] 手动停止监控进程 {monitor.pid}，设置 is_active=False")
+    return jsonify({'message': '监控已停止'})
+
+@app.route('/delete_monitor/<int:monitor_id>', methods=['POST'])
+def delete_monitor(monitor_id):
+    monitor = Monitor.query.get_or_404(monitor_id)
+    
+    # Check if process is still running
+    if check_pid_alive(monitor.pid, monitor.ssh_name):
+        return jsonify({'error': '进程仍在运行，无法删除监控记录'}), 400
+    
+    # Delete the monitor record
+    db.session.delete(monitor)
+    db.session.commit()
+    return jsonify({'message': '监控记录已删除'})
 
 if __name__ == '__main__':
     with app.app_context():

@@ -28,12 +28,23 @@ def get_ssh_command(ssh_name):
     if ssh_name not in config["ssh_config"]:
         raise ValueError(f"SSH configuration '{ssh_name}' not found in config.json")
     ssh_config = config["ssh_config"][ssh_name]
-    return [
-        "ssh",
+    
+    cmd = ["ssh"]
+    
+    # Add proxy jump if configured
+    if "proxy_jump" in ssh_config:
+        proxy_config = config["ssh_config"][ssh_config["proxy_jump"]]
+        proxy_jump = f"{proxy_config['user']}@{proxy_config['hostname']}:{proxy_config['port']}"
+        cmd.extend(["-J", proxy_jump])
+    
+    # Add identity file and port
+    cmd.extend([
         "-i", ssh_config["identity_file"],
         "-p", str(ssh_config["port"]),
         f"{ssh_config['user']}@{ssh_config['hostname']}"
-    ]
+    ])
+    
+    return cmd
 
 def check_pid_alive(pid, ssh_name=None):
     try:
