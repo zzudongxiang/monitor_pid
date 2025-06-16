@@ -8,11 +8,28 @@ from datetime import datetime
 from email.header import Header
 from email.mime.text import MIMEText
 from flask_sqlalchemy import SQLAlchemy
-from flask import Flask, render_template, request, jsonify
+from werkzeug.security import generate_password_hash, check_password_hash
+from flask import Flask, render_template, request, jsonify, session, redirect, url_for
 
 app = Flask(__name__)
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///monitors.db'
+app.config['SECRET_KEY'] = os.urandom(24)  # 用于session加密
 db = SQLAlchemy(app)
+
+class User(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(120), unique=True, nullable=False)
+    password_hash = db.Column(db.String(128))
+    is_admin = db.Column(db.Boolean, default=False)
+    ssh_configs = db.Column(db.Text)  # JSON string of SSH configurations
+    created_at = db.Column(db.DateTime, default=datetime.now)
+    monitors = db.relationship('Monitor', backref='user', lazy=True)
+
+    def set_password(self, password):
+        self.password_hash = generate_password_hash(password)
+
+    def check_password(self, password):
+        return check_password_hash(self.password_hash, password)
 
 class Monitor(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -22,6 +39,8 @@ class Monitor(db.Model):
     last_check = db.Column(db.DateTime, default=datetime.now)
     created_at = db.Column(db.DateTime, default=datetime.now)
     start_time = db.Column(db.DateTime, default=datetime.now)
+    end_time = db.Column(db.DateTime)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
 
 def load_config():
     try:
@@ -31,40 +50,49 @@ def load_config():
         print(f"[{datetime.now()}] Failed to load config: {e}")
         raise
 
-def get_ssh_command(ssh_name):
-    config = load_config()
-    if ssh_name not in config["ssh_config"]:
-        raise ValueError(f"SSH configuration '{ssh_name}' not found in config.json")
-    ssh_config = config["ssh_config"][ssh_name]
-    cmd = ["ssh", "-o", "StrictHostKeyChecking=no"]
+def get_ssh_command(ssh_name, user):
+    if not user.ssh_configs:
+        raise ValueError("No SSH configurations found for user")
+    try:
+        ssh_configs = json.loads(user.ssh_configs)
+        if not isinstance(ssh_configs, dict):
+            raise ValueError("Invalid SSH configuration format")
+        if ssh_name not in ssh_configs:
+            raise ValueError(f"SSH configuration '{ssh_name}' not found in user's config")
+        ssh_config = ssh_configs[ssh_name]
+        cmd = ["ssh", "-o", "StrictHostKeyChecking=no"]
 
-    # Add proxy jump if configured
-    if "proxy_jump" in ssh_config:
-        proxy_config = config["ssh_config"][ssh_config["proxy_jump"]]
-        proxy_jump = f"{proxy_config['user']}@{proxy_config['hostname']}"
+        # Add proxy jump if configured
+        if "proxy_jump" in ssh_config:
+            proxy_config = ssh_configs[ssh_config["proxy_jump"]]
+            proxy_jump = f"{proxy_config['user']}@{proxy_config['hostname']}"
 
-        # Build proxy command with proper key file
-        proxy_cmd = ["ssh", "-o", "StrictHostKeyChecking=no"]
-        if "identity_file" in proxy_config:
-            proxy_cmd.extend(["-i", proxy_config["identity_file"]])
-        proxy_cmd.extend(["-p", str(proxy_config["port"])])
-        proxy_cmd.extend(["-W", "%h:%p", proxy_jump])
+            # Build proxy command with proper key file
+            proxy_cmd = ["ssh", "-o", "StrictHostKeyChecking=no"]
+            if "identity_file" in proxy_config:
+                proxy_cmd.extend(["-i", proxy_config["identity_file"]])
+            proxy_cmd.extend(["-p", str(proxy_config["port"])])
+            proxy_cmd.extend(["-W", "%h:%p", proxy_jump])
 
-        cmd.extend(["-o", f"ProxyCommand={' '.join(proxy_cmd)}"])
+            cmd.extend(["-o", f"ProxyCommand={' '.join(proxy_cmd)}"])
 
-    # Add identity file and port
-    cmd.extend([
-        "-i", ssh_config["identity_file"],
-        "-p", str(ssh_config["port"]),
-        f"{ssh_config['user']}@{ssh_config['hostname']}"
-    ])
+        # Add identity file and port
+        cmd.extend([
+            "-i", ssh_config["identity_file"],
+            "-p", str(ssh_config["port"]),
+            f"{ssh_config['user']}@{ssh_config['hostname']}"
+        ])
 
-    return cmd
+        return cmd
+    except json.JSONDecodeError:
+        raise ValueError("Invalid JSON format in SSH configuration")
+    except Exception as e:
+        raise ValueError(f"Error processing SSH configuration: {str(e)}")
 
-def check_pid_alive(pid, ssh_name=None):
+def check_pid_alive(pid, ssh_name=None, user=None):
     try:
         if ssh_name:
-            cmd = get_ssh_command(ssh_name) + ["ps", "-p", str(pid), ">/dev/null", "2>&1", "&&", "echo", "1", "||", "echo", "0"]
+            cmd = get_ssh_command(ssh_name, user) + ["ps", "-p", str(pid), ">/dev/null", "2>&1", "&&", "echo", "1", "||", "echo", "0"]
         else:
             cmd = ["ps", "-p", str(pid), ">/dev/null", "2>&1", "&&", "echo", "1", "||", "echo", "0"]
 
@@ -77,17 +105,17 @@ def check_pid_alive(pid, ssh_name=None):
         print(f"[{datetime.now()}] Error checking pid {pid}: {str(e)}")
         return False
 
-def send_email(config, subject, content):
+def send_email(config, subject, content, recipient):
     try:
         msg = MIMEText(content, 'plain', 'utf-8')
         msg['Subject'] = Header(subject, 'utf-8')
         msg['From'] = config['mail_config']['mail_sender']
-        msg['To'] = ', '.join(config['mail_config']['mail_recver'])
+        msg['To'] = recipient
         with smtplib.SMTP(config['mail_config']['mail_smtp_domain'], config['mail_config']['mail_smtp_port']) as server:
             server.starttls()
             server.login(config['mail_config']['mail_sender'], config['mail_config']['mail_passwd'])
             server.send_message(msg)
-        print(f"[{datetime.now()}] Email sent successfully")
+        print(f"[{datetime.now()}] Email sent successfully to {recipient}")
     except Exception as e:
         print(f"[{datetime.now()}]Failed to send email: {e}")
 
@@ -97,52 +125,96 @@ def monitor_thread():
             monitors = Monitor.query.filter_by(is_active=True).all()
             config = load_config()
             for monitor in monitors:
-                is_alive = check_pid_alive(monitor.pid, monitor.ssh_name)
+                is_alive = check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user)
                 monitor.last_check = datetime.now()
                 if not is_alive:
                     location = f"远程服务器{monitor.ssh_name}" if monitor.ssh_name else "本地"
+                    monitor.end_time = datetime.now()
+                    duration = monitor.end_time - monitor.start_time
+                    hours = duration.total_seconds() / 3600
                     subject = f"警告：{location}上的进程{monitor.pid}已停止运行"
-                    content = f"{location}上的进程{monitor.pid}已经停止运行，请检查！"
-                    send_email(config, subject, content)
+                    content = f"{location}上的进程{monitor.pid}已经停止运行，持续运行时间：{hours:.2f}小时，请检查！"
+                    send_email(config, subject, content, monitor.user.email)
                     monitor.is_active = False
                     print(f"[{datetime.now()}] 进程 {monitor.pid} 已停止，设置 is_active=False")
                 db.session.commit()
         time.sleep(60)  # Check every minute
 
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'POST':
+        email = request.form.get('email')
+        password = request.form.get('password')
+        user = db.session.get(User, email=email)
+        if user and user.check_password(password):
+            session['user_id'] = user.id
+            return redirect(url_for('index'))
+        return render_template('login.html', error='邮箱或密码错误')
+    return render_template('login.html')
+
+@app.route('/logout')
+def logout():
+    session.pop('user_id', None)
+    return redirect(url_for('login'))
+
 @app.route('/')
 def index():
-    monitors = Monitor.query.all()
-    config = load_config()
-    ssh_names = list(config["ssh_config"].keys())
-    return render_template('index.html', monitors=monitors, ssh_names=ssh_names)
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+
+    user = db.session.get(User, session['user_id'])
+    if not user:
+        session.pop('user_id', None)
+        return redirect(url_for('login'))
+
+    monitors = Monitor.query.filter_by(user_id=user.id).all()
+    ssh_names = []
+    if user.ssh_configs:
+        try:
+            # 添加调试日志
+            print(f"[{datetime.now()}] User SSH configs: {user.ssh_configs}")
+            ssh_configs = json.loads(user.ssh_configs)
+            print(f"[{datetime.now()}] Parsed SSH configs: {ssh_configs}")
+            if isinstance(ssh_configs, dict):
+                ssh_names = list(ssh_configs.keys())
+                print(f"[{datetime.now()}] SSH names: {ssh_names}")
+        except (json.JSONDecodeError, AttributeError) as e:
+            print(f"[{datetime.now()}] Error parsing SSH configs: {str(e)}")
+            pass
+    return render_template('index.html', monitors=monitors, ssh_names=ssh_names, user=user)
 
 @app.route('/add_monitor', methods=['POST'])
 def add_monitor():
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+
+    user = db.session.get(User, session['user_id'])
+    if not user:
+        return jsonify({'error': '用户不存在'}), 401
+
     data = request.json
     pid = data.get('pid')
     ssh_name = data.get('ssh_name')
-    
+
     if not pid:
         return jsonify({'error': 'PID is required'}), 400
-        
     try:
         # Validate PID
         int(pid)
     except ValueError:
         return jsonify({'error': 'Invalid PID format'}), 400
-        
     try:
         # Check if process exists
-        if not check_pid_alive(pid, ssh_name):
+        if not check_pid_alive(pid, ssh_name, user):
             location = f"远程服务器 {ssh_name}" if ssh_name else "本地"
             return jsonify({'error': f'在{location}上未找到进程 {pid}'}), 400
-            
+
         # Check if already monitoring this PID
-        existing = Monitor.query.filter_by(pid=pid, ssh_name=ssh_name, is_active=True).first()
+        existing = Monitor.query.filter_by(pid=pid, ssh_name=ssh_name, is_active=True, user_id=user.id).first()
         if existing:
             return jsonify({'error': '该进程已经在监控中'}), 400
-            
-        monitor = Monitor(pid=pid, ssh_name=ssh_name, start_time=datetime.now())
+
+        monitor = Monitor(pid=pid, ssh_name=ssh_name, start_time=datetime.now(), user_id=user.id)
         db.session.add(monitor)
         db.session.commit()
         return jsonify({'message': '监控添加成功'})
@@ -152,7 +224,15 @@ def add_monitor():
 
 @app.route('/remove_monitor/<int:monitor_id>', methods=['POST'])
 def remove_monitor(monitor_id):
-    monitor = Monitor.query.get_or_404(monitor_id)
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+
+    monitor = db.session.get(Monitor, monitor_id)
+    if not monitor:
+        return jsonify({'error': '监控不存在'}), 404
+    if monitor.user_id != session['user_id']:
+        return jsonify({'error': '无权操作此监控'}), 403
+
     monitor.is_active = False
     monitor.last_check = datetime.now()
     db.session.commit()
@@ -161,14 +241,124 @@ def remove_monitor(monitor_id):
 
 @app.route('/delete_monitor/<int:monitor_id>', methods=['POST'])
 def delete_monitor(monitor_id):
-    monitor = Monitor.query.get_or_404(monitor_id)
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+
+    monitor = db.session.get(Monitor, monitor_id)
+    if not monitor:
+        return jsonify({'error': '监控不存在'}), 404
+    if monitor.user_id != session['user_id']:
+        return jsonify({'error': '无权操作此监控'}), 403
+
     # Check if process is still running
-    if check_pid_alive(monitor.pid, monitor.ssh_name):
+    if check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user):
         return jsonify({'error': '进程仍在运行，无法删除监控记录'}), 400
     # Delete the monitor record
     db.session.delete(monitor)
     db.session.commit()
     return jsonify({'message': '监控记录已删除'})
+
+# 管理员路由
+@app.route('/admin/users', methods=['GET'])
+def admin_users():
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+
+    user = db.session.get(User, session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({'error': '无权访问'}), 403
+
+    users = User.query.all()
+    return render_template('admin/users.html', users=users)
+
+@app.route('/admin/add_user', methods=['POST'])
+def admin_add_user():
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+
+    admin = db.session.get(User, session['user_id'])
+    if not admin or not admin.is_admin:
+        return jsonify({'error': '无权操作'}), 403
+
+    data = request.json
+    email = data.get('email')
+    password = data.get('password')
+    ssh_configs = data.get('ssh_configs', '{}')
+
+    if not email or not password:
+        return jsonify({'error': '邮箱和密码不能为空'}), 400
+    if User.query.filter_by(email=email).first():
+        return jsonify({'error': '该邮箱已被注册'}), 400
+
+    try:
+        # 验证SSH配置是否为有效的JSON
+        ssh_configs_dict = json.loads(ssh_configs)
+        if not isinstance(ssh_configs_dict, dict):
+            return jsonify({'error': 'SSH配置必须是有效的JSON对象'}), 400
+
+        # 验证每个SSH配置的格式
+        for name, config in ssh_configs_dict.items():
+            required_fields = ['hostname', 'user', 'port', 'identity_file']
+            for field in required_fields:
+                if field not in config:
+                    return jsonify({'error': f'SSH配置 {name} 缺少必要字段: {field}'}), 400
+            if not isinstance(config['port'], int):
+                return jsonify({'error': f'SSH配置 {name} 的端口必须是数字'}), 400
+
+        # 将配置转换为JSON字符串并存储
+        user = User(email=email, ssh_configs=json.dumps(ssh_configs_dict))
+        user.set_password(password)
+        db.session.add(user)
+        db.session.commit()
+        return jsonify({'message': '用户添加成功'})
+    except json.JSONDecodeError:
+        return jsonify({'error': 'SSH配置必须是有效的JSON格式'}), 400
+    except Exception as e:
+        return jsonify({'error': f'添加用户失败: {str(e)}'}), 500
+
+@app.route('/admin/update_ssh_configs', methods=['POST'])
+def admin_update_ssh_configs():
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+
+    admin = db.session.get(User, session['user_id'])
+    if not admin or not admin.is_admin:
+        return jsonify({'error': '无权操作'}), 403
+
+    data = request.json
+    user_id = data.get('user_id')
+    ssh_configs = data.get('ssh_configs')
+
+    if not user_id or not ssh_configs:
+        return jsonify({'error': '参数不完整'}), 400
+
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({'error': '用户不存在'}), 404
+
+    try:
+        # 验证SSH配置是否为有效的JSON
+        ssh_configs_dict = json.loads(ssh_configs)
+        if not isinstance(ssh_configs_dict, dict):
+            return jsonify({'error': 'SSH配置必须是有效的JSON对象'}), 400
+
+        # 验证每个SSH配置的格式
+        for name, config in ssh_configs_dict.items():
+            required_fields = ['hostname', 'user', 'port', 'identity_file']
+            for field in required_fields:
+                if field not in config:
+                    return jsonify({'error': f'SSH配置 {name} 缺少必要字段: {field}'}), 400
+            if not isinstance(config['port'], int):
+                return jsonify({'error': f'SSH配置 {name} 的端口必须是数字'}), 400
+
+        # 将配置转换为JSON字符串并存储
+        user.ssh_configs = json.dumps(ssh_configs_dict)
+        db.session.commit()
+        return jsonify({'message': 'SSH配置更新成功'})
+    except json.JSONDecodeError:
+        return jsonify({'error': 'SSH配置必须是有效的JSON格式'}), 400
+    except Exception as e:
+        return jsonify({'error': f'更新SSH配置失败: {str(e)}'}), 500
 
 if __name__ == '__main__':
     with app.app_context():
@@ -176,6 +366,15 @@ if __name__ == '__main__':
             # 尝试创建所有表
             db.create_all()
             print("数据库表创建成功")
+
+            # 创建默认管理员账户
+            admin = User.query.filter_by(email='admin@example.com').first()
+            if not admin:
+                admin = User(email='admin@example.com', is_admin=True)
+                admin.set_password('admin123')  # 请修改为安全的密码
+                db.session.add(admin)
+                db.session.commit()
+                print("默认管理员账户创建成功")
         except Exception as e:
             print(f"数据库初始化错误: {e}")
             # 如果出错，删除数据库文件并重新创建

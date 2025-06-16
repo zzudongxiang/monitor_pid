@@ -89,3 +89,10 @@ python app.py
 ## 许可证
 
 MIT License
+
+
+The system will create a default admin account:
+
+Email: admin@example.com
+
+Password: admin123
