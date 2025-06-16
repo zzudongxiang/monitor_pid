@@ -35,13 +35,21 @@ def get_ssh_command(ssh_name):
         raise ValueError(f"SSH configuration '{ssh_name}' not found in config.json")
     ssh_config = config["ssh_config"][ssh_name]
     
-    cmd = ["ssh"]
+    cmd = ["ssh", "-o", "StrictHostKeyChecking=no"]
     
     # Add proxy jump if configured
     if "proxy_jump" in ssh_config:
         proxy_config = config["ssh_config"][ssh_config["proxy_jump"]]
-        proxy_jump = f"{proxy_config['user']}@{proxy_config['hostname']}:{proxy_config['port']}"
-        cmd.extend(["-J", proxy_jump])
+        proxy_jump = f"{proxy_config['user']}@{proxy_config['hostname']}"
+        
+        # Build proxy command with proper key file
+        proxy_cmd = ["ssh", "-o", "StrictHostKeyChecking=no"]
+        if "identity_file" in proxy_config:
+            proxy_cmd.extend(["-i", proxy_config["identity_file"]])
+        proxy_cmd.extend(["-p", str(proxy_config["port"])])
+        proxy_cmd.extend(["-W", "%h:%p", proxy_jump])
+        
+        cmd.extend(["-o", f"ProxyCommand={' '.join(proxy_cmd)}"])
     
     # Add identity file and port
     cmd.extend([
@@ -56,13 +64,33 @@ def check_pid_alive(pid, ssh_name=None):
     try:
         if ssh_name:
             cmd_prefix = get_ssh_command(ssh_name)
-            check_cmd = cmd_prefix + [f'ps -p {pid} -o pid=']
+            # 使用更可靠的进程检查命令
+            check_cmd = cmd_prefix + ["ps", "-p", str(pid), ">/dev/null", "2>&1", "&&", "echo", "1", "||", "echo", "0"]
+            print(f"[{datetime.now()}] Checking remote PID {pid} on {ssh_name} with command: {' '.join(check_cmd)}")
         else:
             check_cmd = ['ps', '-p', str(pid), '-o', 'pid=']
+            print(f"[{datetime.now()}] Checking local PID {pid}")
+            
         result = subprocess.run(check_cmd, capture_output=True, text=True)
-        return result.returncode == 0 and result.stdout.strip()
+        
+        if result.returncode != 0:
+            print(f"[{datetime.now()}] Command failed with error: {result.stderr}")
+            return False
+            
+        if ssh_name:
+            # 远程检查返回 "1" 表示进程存在
+            is_alive = result.stdout.strip() == "1"
+        else:
+            # 本地检查使用 ps 命令的输出
+            is_alive = bool(result.stdout.strip())
+            
+        print(f"[{datetime.now()}] PID {pid} is {'alive' if is_alive else 'not alive'}")
+        if not is_alive and ssh_name:
+            print(f"[{datetime.now()}] Command output: {result.stdout}")
+            print(f"[{datetime.now()}] Command error: {result.stderr}")
+        return is_alive
     except Exception as e:
-        print(f"[{datetime.now()}] Error checking pid: {e}")
+        print(f"[{datetime.now()}] Error checking pid {pid}: {str(e)}")
         return False
 
 def send_email(config, subject, content):
@@ -104,7 +132,9 @@ def monitor_thread():
 @app.route('/')
 def index():
     monitors = Monitor.query.all()
-    return render_template('index.html', monitors=monitors)
+    config = load_config()
+    ssh_names = list(config["ssh_config"].keys())
+    return render_template('index.html', monitors=monitors, ssh_names=ssh_names)
 
 @app.route('/add_monitor', methods=['POST'])
 def add_monitor():
@@ -112,20 +142,33 @@ def add_monitor():
     pid = data.get('pid')
     ssh_name = data.get('ssh_name')
     
+    if not pid:
+        return jsonify({'error': 'PID is required'}), 400
+        
     try:
         # Validate PID
         int(pid)
+    except ValueError:
+        return jsonify({'error': 'Invalid PID format'}), 400
+        
+    try:
+        # Check if process exists
         if not check_pid_alive(pid, ssh_name):
-            return jsonify({'error': 'Process does not exist'}), 400
+            location = f"远程服务器 {ssh_name}" if ssh_name else "本地"
+            return jsonify({'error': f'在{location}上未找到进程 {pid}'}), 400
+            
+        # Check if already monitoring this PID
+        existing = Monitor.query.filter_by(pid=pid, ssh_name=ssh_name, is_active=True).first()
+        if existing:
+            return jsonify({'error': '该进程已经在监控中'}), 400
             
         monitor = Monitor(pid=pid, ssh_name=ssh_name)
         db.session.add(monitor)
         db.session.commit()
-        return jsonify({'message': 'Monitor added successfully'})
-    except ValueError:
-        return jsonify({'error': 'Invalid PID'}), 400
+        return jsonify({'message': '监控添加成功'})
     except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        print(f"[{datetime.now()}] Error adding monitor: {str(e)}")
+        return jsonify({'error': f'添加监控失败: {str(e)}'}), 500
 
 @app.route('/remove_monitor/<int:monitor_id>', methods=['POST'])
 def remove_monitor(monitor_id):
@@ -155,4 +198,5 @@ if __name__ == '__main__':
     # Start monitoring thread
     thread = threading.Thread(target=monitor_thread, daemon=True)
     thread.start()
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    # 禁用调试模式，避免请求被处理两次
+    app.run(host='0.0.0.0', port=5000)
