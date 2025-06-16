@@ -44,10 +44,10 @@ def check_pid_alive(pid, ssh_name=None):
             check_cmd = ['ps', '-p', str(pid), '-o', 'pid=']
         result = subprocess.run(check_cmd, capture_output=True, text=True)
         if result.returncode == 0 and result.stdout.strip():
-            print(f"[{datetime.now()}] 进程{pid}存活")
+            print(f"[{datetime.now()}] {ssh_name if ssh_name else 'localhost'} >> 进程{pid}存活")
             return True
         else:
-            print(f"[{datetime.now()}] 进程{pid}不存在")
+            print(f"[{datetime.now()}] {ssh_name if ssh_name else 'localhost'} >> 进程{pid}不存在")
             return False
     except Exception as e:
         print(f"[{datetime.now()}] Error checking pid: {e}")

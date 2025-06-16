@@ -1,19 +1,26 @@
-# Monitor Tmux
+# 进程监控系统
 
-有些任务需要放在tmux中后台运行，但是程序什么时候停止并不确定，所以需要配置邮件通知，当程序停止时可以及时得到通知
+这是一个基于Web的进程监控系统，可以监控本地或远程服务器上的进程状态，并在进程停止时发送邮件通知。
 
 ## 功能特点
 
-- 监控 tmux 会话中的程序运行状态
-- 当程序停止时自动发送邮件通知
-- 支持自定义邮件通知内容
-- 支持多个 tmux 会话同时监控
+- 通过Web界面添加和管理进程监控
+- 支持监控本地和远程服务器上的进程
+- 实时显示进程状态
+- 进程停止时自动发送邮件通知
+- 支持多个进程同时监控
+- 美观的响应式用户界面
 
-## 安装
+## 系统要求
+
+- Python 3.6+
+- 现代浏览器（Chrome、Firefox、Safari等）
+
+## 安装步骤
 
 1. 克隆仓库：
 ```bash
-git clone https://gitee.com/zzudongxiang/monitor_tmux.git
+git clone https://gitee.com/zzudongxiang/monitor_pid.git
 cd mail_notify
 ```
 
@@ -22,42 +29,62 @@ cd mail_notify
 pip install -r requirements.txt
 ```
 
-## 配置
-
-1. 复制配置文件模板：
-```bash
-cp config.example.json config.json
-```
-
-2. 编辑 `config.json` 文件，配置以下内容：
-- 邮件服务器设置（SMTP）
-- 发件人邮箱
-- 收件人邮箱
-- 监控的 tmux 远程 ssh 地址信息
+3. 配置：
+   - 复制 `config.example.json` 为 `config.json`
+   - 在 `config.json` 中配置邮件和SSH设置
 
 ## 使用方法
 
-1. 在 tmux 中运行需要监控的程序：
+1. 启动应用：
 ```bash
-tmux new -s my_session
+python app.py
 ```
 
-2. 获取pid
-- 可以通过脚本中添加`echo $$`直接打印当前的pid
-- 可以通过`ps aux | grep <command>`查询对应的bashpid
+2. 访问Web界面：
+   - 打开浏览器访问 `http://localhost:5000`
+   - 在表单中输入要监控的进程PID
+   - 如果是远程进程，输入对应的SSH配置名称
+   - 点击"添加监控"按钮
 
-3. 启动监控：
-```bash
-python monitor_pid.py <pid>
-# or
-python monitor_pid.py <ssh_server> <pid>
+3. 管理监控：
+   - 在监控列表中查看所有监控的进程
+   - 可以随时停止对某个进程的监控
+   - 进程状态会自动更新
+   - 当进程停止时，系统会自动发送邮件通知
+
+## 配置说明
+
+在 `config.json` 中配置以下内容：
+
+```json
+{
+    "system": {
+        "monitor_interval": 60
+    },
+    "mail_config": {
+        "mail_sender": "your-email@example.com",
+        "mail_passwd": "your-password",
+        "mail_smtp_domain": "smtp.example.com",
+        "mail_smtp_port": 587,
+        "mail_recver": ["recipient@example.com"]
+    },
+    "ssh_config": {
+        "server_name": {
+            "hostname": "server.example.com",
+            "port": 22,
+            "user": "username",
+            "identity_file": "/path/to/private/key"
+        }
+    }
+}
 ```
 
 ## 注意事项
 
-- 确保已正确配置邮件服务器信息
-- 确保 tmux 会话名称与配置文件中的名称匹配
-- 建议在后台运行监控程序
+- 确保配置的邮件服务器支持SMTP
+- SSH密钥文件需要有正确的权限（600）
+- 建议在生产环境中使用HTTPS
+- 定期检查日志文件以排查问题
 
 ## 许可证
 

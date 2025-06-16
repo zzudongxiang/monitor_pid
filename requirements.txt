@@ -1,4 +1,7 @@
-# This project uses only Python standard library modules:
+Flask==3.0.2
+Flask-SQLAlchemy==3.1.1
+python-dotenv==1.0.1
+# Original dependencies
 # - sys
 # - time
 # - json
