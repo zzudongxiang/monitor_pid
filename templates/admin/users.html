@@ -1,200 +1,326 @@
-<!DOCTYPE html>
-<html lang="zh">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>用户管理 - 进程监控系统</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <style>
-        .monitor-card {
-            transition: all 0.3s ease;
-        }
-        .monitor-card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
-        }
-    </style>
-</head>
-<body class="bg-light">
-    <div class="container py-5">
-        <div class="d-flex justify-content-between align-items-center mb-4">
-            <h1>用户管理</h1>
-            <div>
-                <a href="{{ url_for('index') }}" class="btn btn-secondary me-2">返回监控</a>
-                <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addUserModal">添加用户</button>
-            </div>
-        </div>
+{% extends "base.html" %}
 
-        <!-- Users List -->
-        <div class="row">
-            {% for user in users %}
-            <div class="col-md-6 mb-4">
-                <div class="card monitor-card" data-user-id="{{ user.id }}">
-                    <div class="card-body">
-                        <h5 class="card-title">{{ user.email }}</h5>
-                        <p class="card-text">
-                            <strong>角色：</strong> {{ "管理员" if user.is_admin else "普通用户" }}<br>
-                            <strong>创建时间：</strong> {{ user.created_at.strftime('%Y-%m-%d %H:%M:%S') }}<br>
-                            <strong>SSH配置：</strong>
-                            <pre class="mt-2 bg-light p-2 rounded">{{ user.ssh_configs or '{}' }}</pre>
-                        </p>
-                        <div class="btn-group">
-                            <button class="btn btn-primary btn-sm" onclick="editSSHConfigs({{ user.id }})">编辑SSH配置</button>
-                        </div>
-                    </div>
+{% block content %}
+<div class="container mt-4">
+    <h2>用户管理</h2>
+    
+    <!-- 添加用户表单 -->
+    <div class="card mb-4">
+        <div class="card-header">
+            <h5 class="mb-0">添加新用户</h5>
+        </div>
+        <div class="card-body">
+            <form id="addUserForm" onsubmit="return false;">
+                <div class="mb-3">
+                    <label for="email" class="form-label">邮箱</label>
+                    <input type="email" class="form-control" id="email" name="email" required>
                 </div>
-            </div>
-            {% endfor %}
+                <div class="mb-3">
+                    <label for="password" class="form-label">密码</label>
+                    <input type="password" class="form-control" id="password" name="password" required>
+                </div>
+                <div class="mb-3">
+                    <label for="ssh_configs" class="form-label">SSH配置 (JSON格式)</label>
+                    <textarea class="form-control" id="ssh_configs" name="ssh_configs" rows="4" placeholder='{"server1": {"hostname": "example.com", "user": "user", "port": 22, "identity_file": "/path/to/key"}}'></textarea>
+                </div>
+                <button type="button" class="btn btn-primary" id="addUserBtn">添加用户</button>
+            </form>
         </div>
     </div>
 
-    <!-- Add User Modal -->
-    <div class="modal fade" id="addUserModal" tabindex="-1">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title">添加用户</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+    <!-- 用户列表 -->
+    <div class="card">
+        <div class="card-header">
+            <h5 class="mb-0">用户列表</h5>
+        </div>
+        <div class="card-body">
+            <div class="table-responsive">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>邮箱</th>
+                            <th>角色</th>
+                            <th>状态</th>
+                            <th>创建时间</th>
+                            <th>SSH配置</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for user in users %}
+                        <tr>
+                            <td>{{ user.id }}</td>
+                            <td>{{ user.email }}</td>
+                            <td>
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input admin-switch" type="checkbox" 
+                                           data-user-id="{{ user.id }}"
+                                           {% if user.is_admin %}checked{% endif %}
+                                           {% if user.id == session.user_id %}disabled{% endif %}>
+                                    <label class="form-check-label">
+                                        {{ '管理员' if user.is_admin else '普通用户' }}
+                                    </label>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input status-switch" type="checkbox" 
+                                           data-user-id="{{ user.id }}"
+                                           {% if user.is_active %}checked{% endif %}
+                                           {% if user.id == session.user_id %}disabled{% endif %}>
+                                    <label class="form-check-label">
+                                        {{ '启用' if user.is_active else '禁用' }}
+                                    </label>
+                                </div>
+                            </td>
+                            <td>{{ user.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                            <td>
+                                <button class="btn btn-sm btn-info edit-ssh" data-user-id="{{ user.id }}" data-bs-toggle="modal" data-bs-target="#sshModal">
+                                    编辑SSH配置
+                                </button>
+                            </td>
+                            <td>
+                                <button class="btn btn-sm btn-warning reset-password" data-user-id="{{ user.id }}" data-bs-toggle="modal" data-bs-target="#passwordModal">
+                                    重置密码
+                                </button>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- SSH配置模态框 -->
+<div class="modal fade" id="sshModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">编辑SSH配置</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <textarea id="sshConfigs" class="form-control" rows="10"></textarea>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                <button type="button" class="btn btn-primary" id="saveSshConfigs">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 重置密码模态框 -->
+<div class="modal fade" id="passwordModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">重置用户密码</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-3">
+                    <label for="newPassword" class="form-label">新密码</label>
+                    <input type="password" class="form-control" id="newPassword" required>
                 </div>
-                <div class="modal-body">
-                    <form id="addUserForm">
-                        <div class="mb-3">
-                            <label for="email" class="form-label">邮箱</label>
-                            <input type="email" class="form-control" id="email" required>
-                        </div>
-                        <div class="mb-3">
-                            <label for="password" class="form-label">密码</label>
-                            <input type="password" class="form-control" id="password" required>
-                        </div>
-                        <div class="mb-3">
-                            <label for="ssh_configs" class="form-label">SSH配置 (JSON格式)</label>
-                            <textarea class="form-control" id="ssh_configs" rows="5">{
-    "server1": {
-        "hostname": "example.com",
-        "user": "username",
-        "port": 22,
-        "identity_file": "/path/to/private/key"
-    },
-    "server2": {
-        "hostname": "example2.com",
-        "user": "username",
-        "port": 22,
-        "identity_file": "/path/to/private/key",
-        "proxy_jump": "server1"
+                <div class="mb-3">
+                    <label for="confirmPassword" class="form-label">确认密码</label>
+                    <input type="password" class="form-control" id="confirmPassword" required>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                <button type="button" class="btn btn-primary" id="savePassword">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+let currentUserId = null;
+
+// 添加用户
+async function addUser() {
+    console.log('addUser function called');  // 调试日志
+    const email = document.getElementById('email').value;
+    const password = document.getElementById('password').value;
+    const ssh_configs = document.getElementById('ssh_configs').value || '{}';
+
+    console.log('Form data:', { email, password, ssh_configs });  // 调试日志
+
+    try {
+        console.log('Sending request to /admin/add_user');  // 调试日志
+        const response = await fetch('/admin/add_user', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ email, password, ssh_configs }),
+        });
+        console.log('Response received:', response);  // 调试日志
+        const data = await response.json();
+        console.log('Response data:', data);  // 调试日志
+        if (response.ok) {
+            alert('用户添加成功');
+            location.reload();
+        } else {
+            alert(data.error || '添加用户失败');
+        }
+    } catch (error) {
+        console.error('Error in addUser:', error);  // 调试日志
+        alert('添加用户失败: ' + error);
     }
-}</textarea>
-                        </div>
-                    </form>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
-                    <button type="button" class="btn btn-primary" onclick="addUser()">添加</button>
-                </div>
-            </div>
-        </div>
-    </div>
+}
 
-    <!-- Edit SSH Configs Modal -->
-    <div class="modal fade" id="editSSHConfigsModal" tabindex="-1">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title">编辑SSH配置</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <form id="editSSHConfigsForm">
-                        <input type="hidden" id="edit_user_id">
-                        <div class="mb-3">
-                            <label for="edit_ssh_configs" class="form-label">SSH配置 (JSON格式)</label>
-                            <textarea class="form-control" id="edit_ssh_configs" rows="5"></textarea>
-                        </div>
-                    </form>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
-                    <button type="button" class="btn btn-primary" onclick="updateSSHConfigs()">保存</button>
-                </div>
-            </div>
-        </div>
-    </div>
+// 确保在页面加载完成后绑定事件
+document.addEventListener('DOMContentLoaded', function() {
+    console.log('DOM loaded, binding events');  // 调试日志
+    
+    // 绑定添加用户按钮点击事件
+    const addUserButton = document.getElementById('addUserBtn');
+    if (addUserButton) {
+        console.log('Found add user button, binding click event');  // 调试日志
+        addUserButton.addEventListener('click', addUser);
+    } else {
+        console.error('Add user button not found!');  // 调试日志
+    }
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-        async function addUser() {
-            const email = document.getElementById('email').value;
-            const password = document.getElementById('password').value;
-            const ssh_configs = document.getElementById('ssh_configs').value;
-
+    // 更新SSH配置
+    document.querySelectorAll('.edit-ssh').forEach(button => {
+        button.addEventListener('click', async () => {
+            currentUserId = button.dataset.userId;
             try {
-                // 验证JSON格式
-                JSON.parse(ssh_configs);
-                
-                const response = await fetch('/admin/add_user', {
+                const response = await fetch(`/admin/users/${currentUserId}/ssh_configs`);
+                const data = await response.json();
+                if (response.ok) {
+                    document.getElementById('sshConfigs').value = data.ssh_configs;
+                } else {
+                    alert(data.error || '获取SSH配置失败');
+                }
+            } catch (error) {
+                alert('获取SSH配置失败: ' + error);
+            }
+        });
+    });
+
+    document.getElementById('saveSshConfigs').addEventListener('click', async () => {
+        if (!currentUserId) return;
+        const ssh_configs = document.getElementById('sshConfigs').value;
+        try {
+            const response = await fetch('/admin/update_ssh_configs', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ user_id: currentUserId, ssh_configs }),
+            });
+            const data = await response.json();
+            if (response.ok) {
+                alert('SSH配置更新成功');
+                location.reload();
+            } else {
+                alert(data.error || '更新SSH配置失败');
+            }
+        } catch (error) {
+            alert('更新SSH配置失败: ' + error);
+        }
+    });
+
+    // 更新管理员权限
+    document.querySelectorAll('.admin-switch').forEach(checkbox => {
+        checkbox.addEventListener('change', async () => {
+            const userId = checkbox.dataset.userId;
+            const isAdmin = checkbox.checked;
+            try {
+                const response = await fetch('/admin/update_user_admin', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ email, password, ssh_configs }),
+                    body: JSON.stringify({ user_id: userId, is_admin: isAdmin }),
                 });
-
                 const data = await response.json();
                 if (response.ok) {
-                    alert('用户添加成功！');
+                    alert('用户权限更新成功');
                     location.reload();
                 } else {
-                    alert('错误：' + data.error);
+                    alert(data.error || '更新用户权限失败');
+                    checkbox.checked = !isAdmin;
                 }
             } catch (error) {
-                if (error instanceof SyntaxError) {
-                    alert('SSH配置必须是有效的JSON格式');
-                } else {
-                    alert('发生错误：' + error);
-                }
+                alert('更新用户权限失败: ' + error);
+                checkbox.checked = !isAdmin;
             }
-        }
+        });
+    });
 
-        function editSSHConfigs(userId) {
-            const userCard = document.querySelector(`[data-user-id="${userId}"]`);
-            const sshConfigs = userCard.querySelector('pre').textContent;
-            
-            document.getElementById('edit_user_id').value = userId;
-            document.getElementById('edit_ssh_configs').value = sshConfigs;
-            
-            new bootstrap.Modal(document.getElementById('editSSHConfigsModal')).show();
-        }
-
-        async function updateSSHConfigs() {
-            const userId = document.getElementById('edit_user_id').value;
-            const ssh_configs = document.getElementById('edit_ssh_configs').value;
-
+    // 更新用户状态
+    document.querySelectorAll('.status-switch').forEach(checkbox => {
+        checkbox.addEventListener('change', async () => {
+            const userId = checkbox.dataset.userId;
+            const isActive = checkbox.checked;
             try {
-                // 验证JSON格式
-                JSON.parse(ssh_configs);
-                
-                const response = await fetch('/admin/update_ssh_configs', {
+                const response = await fetch('/admin/update_user_status', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ user_id: userId, ssh_configs }),
+                    body: JSON.stringify({ user_id: userId, is_active: isActive }),
                 });
-
                 const data = await response.json();
                 if (response.ok) {
-                    alert('SSH配置更新成功！');
+                    alert('用户状态更新成功');
                     location.reload();
                 } else {
-                    alert('错误：' + data.error);
+                    alert(data.error || '更新用户状态失败');
+                    checkbox.checked = !isActive;
                 }
             } catch (error) {
-                if (error instanceof SyntaxError) {
-                    alert('SSH配置必须是有效的JSON格式');
-                } else {
-                    alert('发生错误：' + error);
-                }
+                alert('更新用户状态失败: ' + error);
+                checkbox.checked = !isActive;
             }
+        });
+    });
+
+    // 重置密码
+    document.querySelectorAll('.reset-password').forEach(button => {
+        button.addEventListener('click', () => {
+            currentUserId = button.dataset.userId;
+        });
+    });
+
+    document.getElementById('savePassword').addEventListener('click', async () => {
+        if (!currentUserId) return;
+        const newPassword = document.getElementById('newPassword').value;
+        const confirmPassword = document.getElementById('confirmPassword').value;
+        
+        if (newPassword !== confirmPassword) {
+            alert('两次输入的密码不一致');
+            return;
         }
-    </script>
-</body>
-</html> 
+        
+        try {
+            const response = await fetch('/admin/update_user_password', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ user_id: currentUserId, new_password: newPassword }),
+            });
+            const data = await response.json();
+            if (response.ok) {
+                alert('密码更新成功');
+                location.reload();
+            } else {
+                alert(data.error || '更新密码失败');
+            }
+        } catch (error) {
+            alert('更新密码失败: ' + error);
+        }
+    });
+});
+</script>
+{% endblock %} 

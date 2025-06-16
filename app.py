@@ -21,6 +21,7 @@ class User(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False)
     password_hash = db.Column(db.String(128))
     is_admin = db.Column(db.Boolean, default=False)
+    is_active = db.Column(db.Boolean, default=True)  # 添加用户状态字段
     ssh_configs = db.Column(db.Text)  # JSON string of SSH configurations
     created_at = db.Column(db.DateTime, default=datetime.now)
     monitors = db.relationship('Monitor', backref='user', lazy=True)
@@ -145,8 +146,11 @@ def login():
     if request.method == 'POST':
         email = request.form.get('email')
         password = request.form.get('password')
-        user = db.session.get(User, email=email)
+        user = User.query.filter_by(email=email).first()
+        
         if user and user.check_password(password):
+            if not user.is_active:
+                return render_template('login.html', error='账户已被禁用')
             session['user_id'] = user.id
             return redirect(url_for('index'))
         return render_template('login.html', error='邮箱或密码错误')
@@ -161,12 +165,12 @@ def logout():
 def index():
     if 'user_id' not in session:
         return redirect(url_for('login'))
-
+    
     user = db.session.get(User, session['user_id'])
     if not user:
         session.pop('user_id', None)
         return redirect(url_for('login'))
-
+    
     monitors = Monitor.query.filter_by(user_id=user.id).all()
     ssh_names = []
     if user.ssh_configs:
@@ -182,6 +186,13 @@ def index():
             print(f"[{datetime.now()}] Error parsing SSH configs: {str(e)}")
             pass
     return render_template('index.html', monitors=monitors, ssh_names=ssh_names, user=user)
+
+# 添加模板上下文处理器
+@app.context_processor
+def utility_processor():
+    def get_user(user_id):
+        return db.session.get(User, user_id)
+    return dict(get_user=get_user)
 
 @app.route('/add_monitor', methods=['POST'])
 def add_monitor():
@@ -271,6 +282,21 @@ def admin_users():
     users = User.query.all()
     return render_template('admin/users.html', users=users)
 
+@app.route('/admin/users/<int:user_id>/ssh_configs', methods=['GET'])
+def get_user_ssh_configs(user_id):
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+    
+    admin = db.session.get(User, session['user_id'])
+    if not admin or not admin.is_admin:
+        return jsonify({'error': '无权操作'}), 403
+    
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({'error': '用户不存在'}), 404
+    
+    return jsonify({'ssh_configs': user.ssh_configs or '{}'})
+
 @app.route('/admin/add_user', methods=['POST'])
 def admin_add_user():
     if 'user_id' not in session:
@@ -287,6 +313,8 @@ def admin_add_user():
 
     if not email or not password:
         return jsonify({'error': '邮箱和密码不能为空'}), 400
+    
+    # 检查邮箱是否已存在
     if User.query.filter_by(email=email).first():
         return jsonify({'error': '该邮箱已被注册'}), 400
 
@@ -305,15 +333,22 @@ def admin_add_user():
             if not isinstance(config['port'], int):
                 return jsonify({'error': f'SSH配置 {name} 的端口必须是数字'}), 400
 
-        # 将配置转换为JSON字符串并存储
-        user = User(email=email, ssh_configs=json.dumps(ssh_configs_dict))
+        # 创建新用户
+        user = User(
+            email=email,
+            ssh_configs=json.dumps(ssh_configs_dict),
+            is_active=True  # 默认启用新用户
+        )
         user.set_password(password)
+        
         db.session.add(user)
         db.session.commit()
+        
         return jsonify({'message': '用户添加成功'})
     except json.JSONDecodeError:
         return jsonify({'error': 'SSH配置必须是有效的JSON格式'}), 400
     except Exception as e:
+        db.session.rollback()  # 发生错误时回滚
         return jsonify({'error': f'添加用户失败: {str(e)}'}), 500
 
 @app.route('/admin/update_ssh_configs', methods=['POST'])
@@ -359,6 +394,95 @@ def admin_update_ssh_configs():
         return jsonify({'error': 'SSH配置必须是有效的JSON格式'}), 400
     except Exception as e:
         return jsonify({'error': f'更新SSH配置失败: {str(e)}'}), 500
+
+@app.route('/admin/update_user_status', methods=['POST'])
+def admin_update_user_status():
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+    
+    admin = db.session.get(User, session['user_id'])
+    if not admin or not admin.is_admin:
+        return jsonify({'error': '无权操作'}), 403
+    
+    data = request.json
+    user_id = data.get('user_id')
+    is_active = data.get('is_active')
+    
+    if user_id is None or is_active is None:
+        return jsonify({'error': '参数不完整'}), 400
+    
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({'error': '用户不存在'}), 404
+    
+    # 不允许修改自己的状态
+    if user.id == admin.id:
+        return jsonify({'error': '不能修改自己的状态'}), 400
+    
+    try:
+        user.is_active = is_active
+        db.session.commit()
+        return jsonify({'message': '用户状态更新成功'})
+    except Exception as e:
+        return jsonify({'error': f'更新用户状态失败: {str(e)}'}), 500
+
+@app.route('/admin/update_user_admin', methods=['POST'])
+def admin_update_user_admin():
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+    
+    admin = db.session.get(User, session['user_id'])
+    if not admin or not admin.is_admin:
+        return jsonify({'error': '无权操作'}), 403
+    
+    data = request.json
+    user_id = data.get('user_id')
+    is_admin = data.get('is_admin')
+    
+    if user_id is None or is_admin is None:
+        return jsonify({'error': '参数不完整'}), 400
+    
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({'error': '用户不存在'}), 404
+    
+    # 不允许修改自己的管理员权限
+    if user.id == admin.id:
+        return jsonify({'error': '不能修改自己的管理员权限'}), 400
+    
+    try:
+        user.is_admin = is_admin
+        db.session.commit()
+        return jsonify({'message': '用户权限更新成功'})
+    except Exception as e:
+        return jsonify({'error': f'更新用户权限失败: {str(e)}'}), 500
+
+@app.route('/admin/update_user_password', methods=['POST'])
+def admin_update_user_password():
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+    
+    admin = db.session.get(User, session['user_id'])
+    if not admin or not admin.is_admin:
+        return jsonify({'error': '无权操作'}), 403
+    
+    data = request.json
+    user_id = data.get('user_id')
+    new_password = data.get('new_password')
+    
+    if not user_id or not new_password:
+        return jsonify({'error': '参数不完整'}), 400
+    
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({'error': '用户不存在'}), 404
+    
+    try:
+        user.set_password(new_password)
+        db.session.commit()
+        return jsonify({'message': '密码更新成功'})
+    except Exception as e:
+        return jsonify({'error': f'更新密码失败: {str(e)}'}), 500
 
 if __name__ == '__main__':
     with app.app_context():
