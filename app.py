@@ -303,6 +303,28 @@ def delete_monitor(monitor_id):
     db.session.commit()
     return jsonify({'message': '监控记录已删除'})
 
+@app.route('/restart_monitor/<int:monitor_id>', methods=['POST'])
+def restart_monitor(monitor_id):
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+    monitor = db.session.get(Monitor, monitor_id)
+    if not monitor:
+        return jsonify({'error': '监控不存在'}), 404
+    if monitor.user_id != session['user_id']:
+        return jsonify({'error': '无权操作此监控'}), 403
+    if monitor.is_active:
+        return jsonify({'error': '监控已在运行中'}), 400
+    # 检查进程是否还在
+    user = db.session.get(User, session['user_id'])
+    if not check_pid_alive(monitor.pid, monitor.ssh_name, user):
+        location = f"远程服务器 {monitor.ssh_name}" if monitor.ssh_name else "本地"
+        return jsonify({'error': f'在{location}上未找到进程 {monitor.pid}，无法重启监控'}), 400
+    monitor.is_active = True
+    monitor.start_time = datetime.now()
+    monitor.end_time = None
+    db.session.commit()
+    return jsonify({'message': '监控已重新启动'})
+
 # 管理员路由
 @app.route('/admin/users', methods=['GET'])
 def admin_users():
