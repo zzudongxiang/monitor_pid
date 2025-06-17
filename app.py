@@ -295,9 +295,9 @@ def delete_monitor(monitor_id):
         return jsonify({'error': '监控不存在'}), 404
     if monitor.user_id != session['user_id']:
         return jsonify({'error': '无权操作此监控'}), 403
-    # Check if process is still running
-    if check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user):
-        return jsonify({'error': '进程仍在运行，无法删除监控记录'}), 400
+    # Check if monitor has been manually stopped
+    if monitor.is_active:
+        return jsonify({'error': '请先停止监控后再删除记录'}), 400
     # Delete the monitor record
     db.session.delete(monitor)
     db.session.commit()
