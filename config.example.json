@@ -1,4 +1,9 @@
 {
+    "system": {
+        "monitor_interval": 60,
+        "max_retries": 3,
+        "retry_delay": 10
+    },
     "mail_config": {
         "mail_sender": "sender@mail.com",
         "mail_passwd": "mail_passwd",
