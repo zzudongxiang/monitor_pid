@@ -19,6 +19,8 @@
     </style>
 </head>
 <body class="bg-light">
+    <!-- 动态Alert条幅 -->
+    <div id="alert-container" style="position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:2000;width:50%;max-width:600px;"></div>
     <div class="container py-5">
         <div class="d-flex justify-content-between align-items-center mb-4">
             <h1>进程监控系统</h1>
@@ -72,7 +74,7 @@
                         <p class="card-text">
                             <strong>进程状态：</strong>
                             <span class="badge {% if monitor.is_active %}bg-success{% else %}bg-danger{% endif %} status-badge">
-                                {{ "运行中" if monitor.is_active else "已停止" }}
+                                {{ "进程运行中" if monitor.is_active else "进程已停止" }}
                             </span><br>
                             <strong>进程位置：</strong> {{ monitor.pid }} ({{ monitor.ssh_name if monitor.ssh_name else "localhost" }})<br>
                             {% if monitor.is_active %}
@@ -96,8 +98,8 @@
                             {% if monitor.is_active %}
                             <button class="btn btn-danger btn-sm" onclick="removeMonitor({{ monitor.id }})">停止监控</button>
                             {% else %}
-                            <button class="btn btn-danger btn-sm" onclick="deleteMonitor({{ monitor.id }})">删除记录</button>
-                            <button class="btn btn-success btn-sm ms-2" onclick="restartMonitor({{ monitor.id }})">重新启动</button>
+                            <button class="btn btn-warning btn-sm" onclick="deleteMonitor({{ monitor.id }})">删除记录</button>
+                            <button class="btn btn-primary btn-sm ms-2" onclick="restartMonitor({{ monitor.id }})">重新启动</button>
                             {% endif %}
                         </div>
                     </div>
@@ -108,7 +110,61 @@
     </div>
 
     <script src="/static/bootstrap.bundle.min.js"></script>
+    <!-- Bootstrap Modal for confirm -->
+    <div class="modal fade" id="confirmModal" tabindex="-1" aria-labelledby="confirmModalLabel" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title" id="confirmModalLabel">请确认操作</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body" id="confirmModalBody">确定要执行此操作吗？</div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+            <button type="button" class="btn btn-primary" id="confirmModalOk">确定</button>
+          </div>
+        </div>
+      </div>
+    </div>
     <script>
+        // 动态alert条幅
+        function showAlert(type, message, timeout=3000) {
+            const alertId = 'alert-' + Date.now();
+            const alertHtml = `<div id="${alertId}" class="alert alert-${type} alert-dismissible fade show" role="alert">
+                ${message}
+                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+            </div>`;
+            const container = document.getElementById('alert-container');
+            container.insertAdjacentHTML('afterbegin', alertHtml);
+            setTimeout(() => {
+                const alertElem = document.getElementById(alertId);
+                if (alertElem) alertElem.classList.remove('show');
+            }, timeout);
+        }
+        // Bootstrap confirm modal
+        function showConfirm(message) {
+            return new Promise((resolve) => {
+                document.getElementById('confirmModalBody').textContent = message;
+                const modal = new bootstrap.Modal(document.getElementById('confirmModal'));
+                const okBtn = document.getElementById('confirmModalOk');
+                const cleanup = () => {
+                    okBtn.removeEventListener('click', onOk);
+                    document.getElementById('confirmModal').removeEventListener('hidden.bs.modal', onCancel);
+                };
+                function onOk() {
+                    cleanup();
+                    modal.hide();
+                    resolve(true);
+                }
+                function onCancel() {
+                    cleanup();
+                    resolve(false);
+                }
+                okBtn.addEventListener('click', onOk);
+                document.getElementById('confirmModal').addEventListener('hidden.bs.modal', onCancel);
+                modal.show();
+            });
+        }
         // 更新运行时间的函数
         function updateRunningTimes() {
             document.querySelectorAll('.running-time').forEach(element => {
@@ -140,7 +196,6 @@
             const pid = document.getElementById('pid').value;
             const ssh_name = document.getElementById('ssh_name').value;
             const alias = document.getElementById('alias').value;
-
             try {
                 const response = await fetch('/add_monitor', {
                     method: 'POST',
@@ -149,47 +204,42 @@
                     },
                     body: JSON.stringify({ pid, ssh_name, alias }),
                 });
-
                 const data = await response.json();
                 if (response.ok) {
                     if (data.message === '监控已重新激活') {
-                        alert('该进程之前已被监控，现已重新激活！');
+                        showAlert('success', '该进程之前已被监控，现已重新激活！');
                     } else {
-                        alert('监控添加成功！');
+                        showAlert('success', '监控添加成功！');
                     }
-                    location.reload();
+                    setTimeout(() => location.reload(), 1200);
                 } else {
-                    alert('错误：' + data.error);
+                    showAlert('danger', '错误：' + data.error);
                 }
             } catch (error) {
-                alert('发生错误：' + error);
+                showAlert('danger', '发生错误：' + error);
             }
         });
-
         async function removeMonitor(monitorId) {
-            if (!confirm('确定要停止监控这个进程吗？')) {
+            if (!await showConfirm('确定要停止监控这个进程吗？')) {
                 return;
             }
-
             try {
                 const response = await fetch(`/remove_monitor/${monitorId}`, {
                     method: 'POST',
                 });
-
                 const data = await response.json();
                 if (response.ok) {
-                    alert('监控已停止！');
-                    location.reload();
+                    showAlert('success', '监控已停止！');
+                    setTimeout(() => location.reload(), 1200);
                 } else {
-                    alert('错误：' + data.error);
+                    showAlert('danger', '错误：' + data.error);
                 }
             } catch (error) {
-                alert('发生错误：' + error);
+                showAlert('danger', '发生错误：' + error);
             }
         }
-
         async function deleteMonitor(monitorId) {
-            if (!confirm('确定要删除这个监控记录吗？')) {
+            if (!await showConfirm('确定要删除这个监控记录吗？')) {
                 return;
             }
             try {
@@ -198,18 +248,17 @@
                 });
                 const data = await response.json();
                 if (response.ok) {
-                    alert('监控记录已删除！');
-                    location.reload();
+                    showAlert('success', '监控记录已删除！');
+                    setTimeout(() => location.reload(), 1200);
                 } else {
-                    alert('错误：' + data.error);
+                    showAlert('danger', '错误：' + data.error);
                 }
             } catch (error) {
-                alert('发生错误：' + error);
+                showAlert('danger', '发生错误：' + error);
             }
         }
-
         async function restartMonitor(monitorId) {
-            if (!confirm('确定要重新启动这个监控吗？')) {
+            if (!await showConfirm('确定要重新启动这个监控吗？')) {
                 return;
             }
             try {
@@ -218,13 +267,13 @@
                 });
                 const data = await response.json();
                 if (response.ok) {
-                    alert('监控已重新启动！');
-                    location.reload();
+                    showAlert('success', '监控已重新启动！');
+                    setTimeout(() => location.reload(), 1200);
                 } else {
-                    alert('错误：' + data.error);
+                    showAlert('danger', '错误：' + data.error);
                 }
             } catch (error) {
-                alert('发生错误：' + error);
+                showAlert('danger', '发生错误：' + error);
             }
         }
     </script>
