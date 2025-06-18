@@ -282,6 +282,7 @@ def remove_monitor(monitor_id):
         return jsonify({'error': '无权操作此监控'}), 403
     monitor.is_active = False
     monitor.last_check = datetime.now()
+    monitor.end_time = datetime.now()  # 记录手动停止时间
     db.session.commit()
     print(f"[{datetime.now()}] 手动停止监控进程 {monitor.pid}，设置 is_active=False")
     return jsonify({'message': '监控已停止'})
@@ -501,6 +502,27 @@ def admin_update_user_password():
         return jsonify({'message': '密码更新成功'})
     except Exception as e:
         return jsonify({'error': f'更新密码失败: {str(e)}'}), 500
+
+@app.route('/refresh_all_monitors', methods=['POST'])
+def refresh_all_monitors():
+    if 'user_id' not in session:
+        return '', 401
+    user = db.session.get(User, session['user_id'])
+    if not user:
+        return '', 401
+    monitors = Monitor.query.filter_by(user_id=user.id).all()
+    for monitor in monitors:
+        if monitor.is_active:
+            alive = check_pid_alive(monitor.pid, monitor.ssh_name, user)
+            monitor.last_check = datetime.now()
+            if alive is None:
+                monitor.is_active = False
+                monitor.end_time = datetime.now()
+            elif not alive:
+                monitor.is_active = False
+                monitor.end_time = datetime.now()
+    db.session.commit()
+    return '', 200
 
 if __name__ == '__main__':
     config = load_config()

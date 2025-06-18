@@ -37,8 +37,8 @@
             <div class="card-body">
                 <h5 class="card-title">添加新监控</h5>
                 <form id="addMonitorForm" class="row g-3">
-                    <div class="col-md-3">
-                        <label for="ssh_name" class="form-label">SSH配置名称</label>
+                    <div class="col-md-2">
+                        <label for="ssh_name" class="form-label">服务器地址</label>
                         <select class="form-select" id="ssh_name">
                             <option value="">本地</option>
                             {% if ssh_names %}
@@ -48,17 +48,21 @@
                             {% endif %}
                         </select>
                     </div>
-                    <div class="col-md-3">
+                    <div class="col-md-2">
                         <label for="pid" class="form-label">进程PID</label>
                         <input type="text" class="form-control" id="pid" required>
                     </div>
                     <div class="col-md-4">
-                        <label for="alias" class="form-label">别名（可选）</label>
+                        <label for="alias" class="form-label">别名 (可选)</label>
                         <input type="text" class="form-control" id="alias" placeholder="留空将自动生成">
                     </div>
                     <div class="col-md-2">
                         <label class="form-label">&nbsp;</label>
-                        <button type="submit" class="btn btn-primary d-block w-100">添加监控</button>
+                        <button type="submit" class="btn btn-primary d-block w-100">监控目标进程</button>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label">&nbsp;</label>
+                        <button type="button" class="btn btn-success d-block w-100" onclick="refreshAllMonitors()">立即刷新</button>
                     </div>
                 </form>
             </div>
@@ -66,33 +70,29 @@
 
         <!-- Monitors List -->
         <div class="row" id="monitorsList">
-            {% for monitor in monitors %}
+            {% set active_monitors = monitors|selectattr('is_active')|sort(attribute='alias')|list %}
+            {% set inactive_monitors = monitors|rejectattr('is_active')|sort(attribute='alias')|list %}
+            {% for monitor in active_monitors + inactive_monitors %}
             <div class="col-md-4 mb-4">
                 <div class="card monitor-card">
                     <div class="card-body">
                         <h5 class="card-title"><strong>{{ monitor.alias or ('进程 ' + monitor.pid) }}</strong></h5>
                         <p class="card-text">
-                            <strong>进程状态：</strong>
-                            <span class="badge {% if monitor.is_active %}bg-info{% else %}bg-secondary{% endif %} status-badge">
-                                {{ "进程运行中" if monitor.is_active else "进程已停止" }}
-                            </span><br>
-                            <strong>进程位置：</strong> {{ monitor.pid }} ({{ monitor.ssh_name if monitor.ssh_name else "localhost" }})<br>
-                            {% if monitor.is_active %}
+                            <strong>进程位置：</strong>
+                            {{ monitor.ssh_name if monitor.ssh_name else "localhost" }} (PID: {{ monitor.pid }})<br>
+                            <strong>创建时间：</strong> {{ monitor.created_at.strftime('%Y-%m-%d %H:%M:%S') }}<br>
                             <strong>运行时间：</strong>
+                            {% if monitor.is_active %}
                             <span class="running-time" data-start="{{ monitor.start_time.strftime('%Y-%m-%d %H:%M:%S') }}">
                                 计算中...
                             </span>
+                            <span class="badge bg-success status-badge">运行中</span>
                             {% else %}
-                            <strong>运行时间：</strong>
+                            {{ monitor.end_time.strftime('%Y-%m-%d %H:%M:%S') }}
                             {% set duration = monitor.end_time - monitor.start_time if monitor.end_time else (now() - monitor.start_time) %}
                             {% set hours = duration.total_seconds() / 3600 %}
-                            {{ "%.2f"|format(hours) }}小时
-                                {% if monitor.end_time %}
-                                ({{ monitor.end_time.strftime('%Y-%m-%d %H:%M:%S') }})
-                                {% endif %}
+                            ({{ "%.2f"|format(hours) }}小时)
                             {% endif %}<br>
-                            <!-- <strong>开始时间：</strong> {{ monitor.start_time.strftime('%Y-%m-%d %H:%M:%S') }}<br> -->
-                            <strong>创建时间：</strong> {{ monitor.created_at.strftime('%Y-%m-%d %H:%M:%S') }}
                         </p>
                         <div class="btn-group">
                             {% if monitor.is_active %}
@@ -275,6 +275,31 @@
             } catch (error) {
                 showAlert('danger', '发生错误：' + error);
             }
+        }
+        function refreshAllMonitors() {
+            // 禁用所有按钮
+            const allButtons = document.querySelectorAll('button');
+            allButtons.forEach(btn => btn.disabled = true);
+            
+            // 更改刷新按钮状态
+            const refreshBtn = document.querySelector('[onclick="refreshAllMonitors()"]');
+            const originalText = refreshBtn.innerHTML;
+            refreshBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> 正在刷新...';
+            
+            fetch('/refresh_all_monitors', { method: 'POST' })
+                .then(() => {
+                    showAlert('success', '刷新完成！');
+                    setTimeout(() => {
+                        refreshBtn.innerHTML = originalText;
+                        location.reload();
+                    }, 1000);
+                })
+                .catch(error => {
+                    showAlert('danger', '刷新失败：' + error);
+                    // 恢复按钮状态
+                    allButtons.forEach(btn => btn.disabled = false);
+                    refreshBtn.innerHTML = originalText;
+                });
         }
     </script>
 </body>
