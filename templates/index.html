@@ -97,7 +97,7 @@
                             {% set hours = duration.total_seconds() / 3600 %}
                             ({{ "%.2f"|format(hours) }}小时)
                             {% endif %}<br>
-                            <strong>备注：</strong>
+                            <strong>进程备注：</strong>
                             <span class="note-text" id="note-text-{{ monitor.id }}">{{ monitor.note or '无' }}</span>
                             <button class="btn btn-sm btn-link edit-note" onclick="editNote({{ monitor.id }})">
                                 <i class="bi bi-pencil-fill"></i>编辑
@@ -238,7 +238,7 @@
             // Change submit button text
             const submitBtn = e.target.querySelector('button[type="submit"]');
             const originalText = submitBtn.innerHTML;
-            submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> 添加中...';
+            submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>';
             
             try {
                 const response = await fetch('/add_monitor', {
@@ -334,7 +334,7 @@
             // 更改刷新按钮状态
             const refreshBtn = document.querySelector('[onclick="refreshAllMonitors()"]');
             const originalText = refreshBtn.innerHTML;
-            refreshBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> 正在刷新...';
+            refreshBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>';
             
             fetch('/refresh_all_monitors', { method: 'POST' })
                 .then(() => {
