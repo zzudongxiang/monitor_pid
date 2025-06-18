@@ -1,7 +1,9 @@
 import os
+import re
 import json
 import time
 import smtplib
+import logging
 import threading
 import subprocess
 from datetime import datetime
@@ -10,6 +12,17 @@ from email.mime.text import MIMEText
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, render_template, request, jsonify, session, redirect, url_for
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('app.log'),
+        logging.StreamHandler()  # Also keep console output
+    ]
+)
+logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///monitors.db'
@@ -38,6 +51,7 @@ class Monitor(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     pid = db.Column(db.String(20), nullable=False)
     alias = db.Column(db.String(100))  # Add alias field
+    note = db.Column(db.Text)  # Add note field
     ssh_name = db.Column(db.String(50))
     is_active = db.Column(db.Boolean, default=True)
     last_check = db.Column(db.DateTime, default=datetime.now)
@@ -55,7 +69,7 @@ def load_config():
         with open('config.json', 'r') as f:
             return json.load(f)
     except Exception as e:
-        print(f"[{datetime.now()}] Failed to load config: {e}")
+        logger.error(f"Failed to load config: {e}")
         raise
 
 def get_ssh_command(ssh_name, user):
@@ -102,15 +116,15 @@ def check_pid_alive(pid, ssh_name=None, user=None):
                 cmd = ["ps", "-p", str(pid), ">/dev/null", "2>&1", "&&", "echo", "1", "||", "echo", "0"]
             result = subprocess.run(cmd, capture_output=True, text=True)
             is_alive = result.stdout.strip() == "1"
-            print(f"[{datetime.now()}] {cmd} PID {pid} is {'alive' if is_alive else 'not alive'} (attempt {attempt + 1}/{MAX_RETRIES})")
+            logger.info(f"{cmd} PID {pid} is {'alive' if is_alive else 'not alive'} (attempt {attempt + 1}/{MAX_RETRIES})")
             return is_alive
         except Exception as e:
-            print(f"[{datetime.now()}] Error checking pid {pid} (attempt {attempt + 1}/{MAX_RETRIES}): {str(e)}")
+            logger.error(f"Error checking pid {pid} (attempt {attempt + 1}/{MAX_RETRIES}): {str(e)}")
             if attempt < MAX_RETRIES - 1:  # If not the last attempt
-                print(f"[{datetime.now()}] Waiting {RETRY_DELAY} seconds before retry...")
+                logger.info(f"Waiting {RETRY_DELAY} seconds before retry...")
                 time.sleep(RETRY_DELAY)
             else:
-                print(f"[{datetime.now()}] All {MAX_RETRIES} attempts failed for pid {pid}")
+                logger.error(f"All {MAX_RETRIES} attempts failed for pid {pid}")
                 return None  # Return None to indicate all retries failed
     return None  # This line should never be reached, but added for safety
 
@@ -124,9 +138,9 @@ def send_email(config, subject, content, recipient):
             server.starttls()
             server.login(config['mail_config']['mail_sender'], config['mail_config']['mail_passwd'])
             server.send_message(msg)
-        print(f"[{datetime.now()}] Email sent successfully to {recipient}")
+        logger.info(f"Email sent successfully to {recipient}")
     except Exception as e:
-        print(f"[{datetime.now()}]Failed to send email: {e}")
+        logger.error(f"Failed to send email: {e}")
 
 def send_emails(config, subject, content, user_email):
     if "mail_recver" in config["mail_config"]:
@@ -135,8 +149,8 @@ def send_emails(config, subject, content, user_email):
             if re.match(r"^\w+(-+.\w+)*@\w+(-.\w+)*.\w+(-.\w+)*$", recver):
                 send_email(config, subject, content, recver)
             else:
-                print(f"{recver} is not a regular email address")
-    send_email(config, subject, content, monitor.user.email)
+                logger.info(f"{recver} is not a regular email address")
+    send_email(config, subject, content, user_email)
 
 def monitor_thread():
     while True:
@@ -155,7 +169,7 @@ def monitor_thread():
                     monitor.end_time = datetime.now()
                     duration = monitor.end_time - monitor.start_time
                     hours = duration.total_seconds() / 3600
-                    print(f"[{datetime.now()}] 进程 {monitor.pid} 连接异常，设置 is_active=False，运行时间：{hours:.2f}小时")
+                    logger.info(f"进程 {monitor.pid} 连接异常，设置 is_active=False，运行时间：{hours:.2f}小时")
                 elif not is_alive:  # Process is actually dead
                     location = f"远程服务器{monitor.ssh_name}" if monitor.ssh_name else "本地"
                     monitor.end_time = datetime.now()
@@ -168,7 +182,7 @@ def monitor_thread():
                              f"持续运行时间：{hours:.2f}小时"
                     send_emails(config, subject, content, monitor.user.email)
                     monitor.is_active = False
-                    print(f"[{datetime.now()}] 进程 {monitor.pid} 已停止，设置 is_active=False")
+                    logger.info(f"进程 {monitor.pid} 已停止，设置 is_active=False")
                 db.session.commit()
         time.sleep(MONITOR_INTERVAL)  # Check every minute
 
@@ -204,14 +218,14 @@ def index():
     if user.ssh_configs:
         try:
             # 添加调试日志
-            print(f"[{datetime.now()}] User SSH configs: {user.ssh_configs}")
+            logger.debug(f"User SSH configs: {user.ssh_configs}")
             ssh_configs = json.loads(user.ssh_configs)
-            print(f"[{datetime.now()}] Parsed SSH configs: {ssh_configs}")
+            logger.debug(f"Parsed SSH configs: {ssh_configs}")
             if isinstance(ssh_configs, dict):
                 ssh_names = list(ssh_configs.keys())
-                print(f"[{datetime.now()}] SSH names: {ssh_names}")
+                logger.debug(f"SSH names: {ssh_names}")
         except (json.JSONDecodeError, AttributeError) as e:
-            print(f"[{datetime.now()}] Error parsing SSH configs: {str(e)}")
+            logger.error(f"Error parsing SSH configs: {str(e)}")
             pass
     return render_template('index.html', monitors=monitors, ssh_names=ssh_names, user=user)
 
@@ -235,6 +249,7 @@ def add_monitor():
     pid = data.get('pid')
     ssh_name = data.get('ssh_name')
     alias = data.get('alias')  # Get alias from request
+    note = data.get('note')  # Get note from request
     if not pid:
         return jsonify({'error': 'PID is required'}), 400
     try:
@@ -258,6 +273,7 @@ def add_monitor():
                 existing.start_time = datetime.now()
                 existing.end_time = None
                 existing.alias = alias or existing.alias
+                existing.note = note  # Update note
                 db.session.commit()
                 return jsonify({'message': '监控已重新激活'})
         # Check if process exists
@@ -271,6 +287,7 @@ def add_monitor():
             pid=pid,
             ssh_name=ssh_name,
             alias=alias,
+            note=note,  # Add note
             start_time=datetime.now(),
             user_id=user.id
         )
@@ -278,7 +295,7 @@ def add_monitor():
         db.session.commit()
         return jsonify({'message': '监控添加成功'})
     except Exception as e:
-        print(f"[{datetime.now()}] Error adding monitor: {str(e)}")
+        logger.error(f"Error adding monitor: {str(e)}")
         return jsonify({'error': f'添加监控失败: {str(e)}'}), 500
 
 @app.route('/remove_monitor/<int:monitor_id>', methods=['POST'])
@@ -294,7 +311,7 @@ def remove_monitor(monitor_id):
     monitor.last_check = datetime.now()
     monitor.end_time = datetime.now()  # 记录手动停止时间
     db.session.commit()
-    print(f"[{datetime.now()}] 手动停止监控进程 {monitor.pid}，设置 is_active=False")
+    logger.info(f"手动停止监控进程 {monitor.pid}，设置 is_active=False")
     return jsonify({'message': '监控已停止'})
 
 @app.route('/delete_monitor/<int:monitor_id>', methods=['POST'])
@@ -534,6 +551,27 @@ def refresh_all_monitors():
     db.session.commit()
     return '', 200
 
+@app.route('/update_monitor_note/<int:monitor_id>', methods=['POST'])
+def update_monitor_note(monitor_id):
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+    monitor = db.session.get(Monitor, monitor_id)
+    if not monitor:
+        return jsonify({'error': '监控不存在'}), 404
+    if monitor.user_id != session['user_id']:
+        return jsonify({'error': '无权操作此监控'}), 403
+    
+    data = request.json
+    note = data.get('note')
+    
+    try:
+        monitor.note = note
+        db.session.commit()
+        return jsonify({'message': '备注更新成功'})
+    except Exception as e:
+        logger.error(f"更新备注失败: {str(e)}")
+        return jsonify({'error': f'更新备注失败: {str(e)}'}), 500
+
 if __name__ == '__main__':
     config = load_config()
     MAX_RETRIES = config['system']['max_retries']
@@ -543,7 +581,7 @@ if __name__ == '__main__':
         try:
             # 尝试创建所有表
             db.create_all()
-            print("数据库表创建成功")
+            logger.info("数据库表创建成功")
             # 创建默认管理员账户
             admin = User.query.filter_by(email='admin@example.com').first()
             if not admin:
@@ -551,16 +589,16 @@ if __name__ == '__main__':
                 admin.set_password('admin123')  # 请修改为安全的密码
                 db.session.add(admin)
                 db.session.commit()
-                print("默认管理员账户创建成功")
+                logger.info("默认管理员账户创建成功")
         except Exception as e:
-            print(f"数据库初始化错误: {e}")
+            logger.error(f"数据库初始化错误: {e}")
             # 如果出错，删除数据库文件并重新创建
             db_path = 'instance/monitors.db'
             if os.path.exists(db_path):
                 os.remove(db_path)
-                print("已删除旧的数据库文件")
+                logger.info("已删除旧的数据库文件")
             db.create_all()
-            print("已重新创建数据库表")
+            logger.info("已重新创建数据库表")
     # Start monitoring thread
     thread = threading.Thread(target=monitor_thread, daemon=True)
     thread.start()

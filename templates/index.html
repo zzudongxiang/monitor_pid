@@ -52,17 +52,21 @@
                         <label for="pid" class="form-label">进程PID</label>
                         <input type="text" class="form-control" id="pid" required>
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-3">
                         <label for="alias" class="form-label">别名 (可选)</label>
                         <input type="text" class="form-control" id="alias" placeholder="留空将自动生成">
                     </div>
-                    <div class="col-md-2">
-                        <label class="form-label">&nbsp;</label>
-                        <button type="submit" class="btn btn-primary d-block w-100">监控目标进程</button>
+                    <div class="col-md-3">
+                        <label for="note" class="form-label">备注 (可选)</label>
+                        <input type="text" class="form-control" id="note" placeholder="添加备注信息">
                     </div>
-                    <div class="col-md-2">
+                    <div class="col-md-1">
                         <label class="form-label">&nbsp;</label>
-                        <button type="button" class="btn btn-success d-block w-100" onclick="refreshAllMonitors()">立即刷新</button>
+                        <button type="submit" class="btn btn-primary d-block w-100">监控</button>
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label">&nbsp;</label>
+                        <button type="button" class="btn btn-success d-block w-100" onclick="refreshAllMonitors()">刷新</button>
                     </div>
                 </form>
             </div>
@@ -93,6 +97,11 @@
                             {% set hours = duration.total_seconds() / 3600 %}
                             ({{ "%.2f"|format(hours) }}小时)
                             {% endif %}<br>
+                            <strong>备注：</strong>
+                            <span class="note-text" id="note-text-{{ monitor.id }}">{{ monitor.note or '无' }}</span>
+                            <button class="btn btn-sm btn-link edit-note" onclick="editNote({{ monitor.id }})">
+                                <i class="bi bi-pencil-fill"></i>编辑
+                            </button>
                         </p>
                         <div class="btn-group">
                             {% if monitor.is_active %}
@@ -126,6 +135,30 @@
         </div>
       </div>
     </div>
+
+    <!-- Note Edit Modal -->
+    <div class="modal fade" id="noteModal" tabindex="-1" aria-labelledby="noteModalLabel" aria-hidden="true">
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title" id="noteModalLabel">编辑备注</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+          <div class="modal-body">
+            <input type="hidden" id="noteMonitorId">
+            <div class="mb-3">
+              <label for="noteText" class="form-label">备注内容</label>
+              <textarea class="form-control" id="noteText" rows="3"></textarea>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+            <button type="button" class="btn btn-primary" onclick="saveNote()">保存</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <script>
         // 动态alert条幅
         function showAlert(type, message, timeout=3000) {
@@ -196,13 +229,24 @@
             const pid = document.getElementById('pid').value;
             const ssh_name = document.getElementById('ssh_name').value;
             const alias = document.getElementById('alias').value;
+            const note = document.getElementById('note').value;
+
+            // Disable all buttons
+            const allButtons = document.querySelectorAll('button');
+            allButtons.forEach(btn => btn.disabled = true);
+            
+            // Change submit button text
+            const submitBtn = e.target.querySelector('button[type="submit"]');
+            const originalText = submitBtn.innerHTML;
+            submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> 添加中...';
+            
             try {
                 const response = await fetch('/add_monitor', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ pid, ssh_name, alias }),
+                    body: JSON.stringify({ pid, ssh_name, alias, note }),
                 });
                 const data = await response.json();
                 if (response.ok) {
@@ -214,9 +258,15 @@
                     setTimeout(() => location.reload(), 1200);
                 } else {
                     showAlert('danger', '错误：' + data.error);
+                    // Re-enable all buttons and restore original text
+                    allButtons.forEach(btn => btn.disabled = false);
+                    submitBtn.innerHTML = originalText;
                 }
             } catch (error) {
                 showAlert('danger', '发生错误：' + error);
+                // Re-enable all buttons and restore original text
+                allButtons.forEach(btn => btn.disabled = false);
+                submitBtn.innerHTML = originalText;
             }
         });
         async function removeMonitor(monitorId) {
@@ -301,6 +351,39 @@
                     refreshBtn.innerHTML = originalText;
                 });
         }
+
+        function editNote(monitorId) {
+            const noteText = document.getElementById(`note-text-${monitorId}`).textContent;
+            document.getElementById('noteMonitorId').value = monitorId;
+            document.getElementById('noteText').value = noteText === '无' ? '' : noteText;
+            new bootstrap.Modal(document.getElementById('noteModal')).show();
+        }
+
+        async function saveNote() {
+            const monitorId = document.getElementById('noteMonitorId').value;
+            const noteText = document.getElementById('noteText').value;
+            
+            try {
+                const response = await fetch(`/update_monitor_note/${monitorId}`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ note: noteText }),
+                });
+                const data = await response.json();
+                if (response.ok) {
+                    document.getElementById(`note-text-${monitorId}`).textContent = noteText || '无';
+                    bootstrap.Modal.getInstance(document.getElementById('noteModal')).hide();
+                    showAlert('success', '备注更新成功！');
+                } else {
+                    showAlert('danger', '错误：' + data.error);
+                }
+            } catch (error) {
+                showAlert('danger', '发生错误：' + error);
+            }
+        }
     </script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.7.2/font/bootstrap-icons.css">
 </body>
 </html>
