@@ -73,7 +73,7 @@
                         <h5 class="card-title"><strong>{{ monitor.alias or ('进程 ' + monitor.pid) }}</strong></h5>
                         <p class="card-text">
                             <strong>进程状态：</strong>
-                            <span class="badge {% if monitor.is_active %}bg-success{% else %}bg-danger{% endif %} status-badge">
+                            <span class="badge {% if monitor.is_active %}bg-info{% else %}bg-secondary{% endif %} status-badge">
                                 {{ "进程运行中" if monitor.is_active else "进程已停止" }}
                             </span><br>
                             <strong>进程位置：</strong> {{ monitor.pid }} ({{ monitor.ssh_name if monitor.ssh_name else "localhost" }})<br>

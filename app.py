@@ -102,7 +102,7 @@ def check_pid_alive(pid, ssh_name=None, user=None):
                 cmd = ["ps", "-p", str(pid), ">/dev/null", "2>&1", "&&", "echo", "1", "||", "echo", "0"]
             result = subprocess.run(cmd, capture_output=True, text=True)
             is_alive = result.stdout.strip() == "1"
-            print(f"[{datetime.now()}] PID {pid} is {'alive' if is_alive else 'not alive'} (attempt {attempt + 1}/{MAX_RETRIES})")
+            print(f"[{datetime.now()}] {cmd} PID {pid} is {'alive' if is_alive else 'not alive'} (attempt {attempt + 1}/{MAX_RETRIES})")
             return is_alive
         except Exception as e:
             print(f"[{datetime.now()}] Error checking pid {pid} (attempt {attempt + 1}/{MAX_RETRIES}): {str(e)}")
