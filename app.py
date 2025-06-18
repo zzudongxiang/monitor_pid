@@ -128,6 +128,16 @@ def send_email(config, subject, content, recipient):
     except Exception as e:
         print(f"[{datetime.now()}]Failed to send email: {e}")
 
+def send_emails(config, subject, content, user_email):
+    if "mail_recver" in config["mail_config"]:
+        recvers = config["mail_config"]["mail_recver"]
+        for recver in recvers:
+            if re.match(r"^\w+(-+.\w+)*@\w+(-.\w+)*.\w+(-.\w+)*$", recver):
+                send_email(config, subject, content, recver)
+            else:
+                print(f"{recver} is not a regular email address")
+    send_email(config, subject, content, monitor.user.email)
+
 def monitor_thread():
     while True:
         with app.app_context():
@@ -140,7 +150,7 @@ def monitor_thread():
                     location = f"远程服务器{monitor.ssh_name}" if monitor.ssh_name else "本地"
                     subject = f"警告：{location}上的进程{monitor.pid}连接异常"
                     content = f"{location}上的进程{monitor.pid}连续{MAX_RETRIES}次检查失败，可能是网络连接问题，请检查！"
-                    send_email(config, subject, content, monitor.user.email)
+                    send_emails(config, subject, content, monitor.user.email)
                     monitor.is_active = False
                     monitor.end_time = datetime.now()
                     duration = monitor.end_time - monitor.start_time
@@ -156,7 +166,7 @@ def monitor_thread():
                              f"开始时间：{monitor.start_time.strftime('%Y-%m-%d %H:%M:%S')}\n" \
                              f"结束时间：{monitor.end_time.strftime('%Y-%m-%d %H:%M:%S')}\n" \
                              f"持续运行时间：{hours:.2f}小时"
-                    send_email(config, subject, content, monitor.user.email)
+                    send_emails(config, subject, content, monitor.user.email)
                     monitor.is_active = False
                     print(f"[{datetime.now()}] 进程 {monitor.pid} 已停止，设置 is_active=False")
                 db.session.commit()

@@ -8,6 +8,7 @@
         "mail_sender": "sender@mail.com",
         "mail_passwd": "mail_passwd",
         "mail_smtp_domain": "smtp.mail.com",
-        "mail_smtp_port": 25
+        "mail_smtp_port": 25,
+        "mail_recver": ["recver@mail.com"]
     }
 }
