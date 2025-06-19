@@ -131,9 +131,9 @@ def get_full_log_content(log_path, ssh_name=None, user=None):
         return None
     try:
         if ssh_name:
-            cmd = get_ssh_command(ssh_name, user) + ["tail", "-n", MAX_LOG_LENGTH, log_path]
+            cmd = get_ssh_command(ssh_name, user) + ["tail", "-n", str(MAX_LOG_LENGTH), log_path]
         else:
-            cmd = ["tail", "-n", MAX_LOG_LENGTH, log_path]
+            cmd = ["tail", "-n", str(MAX_LOG_LENGTH), log_path]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode == 0:
             return result.stdout.strip()
@@ -145,14 +145,14 @@ def get_full_log_content(log_path, ssh_name=None, user=None):
         return None
 
 def get_log_content(log_path, ssh_name=None, user=None):
-    """Get the last 10 lines of a log file for quick preview"""
+    """Get the last MAX_LOG_LENGTH lines of a log file for quick preview"""
     if not log_path:
         return f"not log_path: {log_path}"
     try:
         if ssh_name:
-            cmd = get_ssh_command(ssh_name, user) + ["tail", "-n", "10", log_path]
+            cmd = get_ssh_command(ssh_name, user) + ["tail", "-n", str(MAX_LOG_LENGTH), log_path]
         else:
-            cmd = ["tail", "-n", "10", log_path]
+            cmd = ["tail", "-n", str(MAX_LOG_LENGTH), log_path]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode == 0:
             log_context = result.stdout.strip()
@@ -655,22 +655,33 @@ def get_monitor_log_content(monitor_id):
     if monitor.user_id != session['user_id']:
         return jsonify({'error': '无权操作此监控'}), 403
     
-    if not monitor.log_file_path or not monitor.is_active:
+    if not monitor.log_file_path:
         return jsonify({'log_content': None})
     
     try:
-        # First try to get content from cache
-        if monitor.log_cache and monitor.log_cache.last_updated > datetime.now() - timedelta(seconds=30):
-            return jsonify({'log_content': monitor.log_cache.content})
-        
-        # If cache is old or doesn't exist, update it
-        log_content = update_log_cache(monitor)
-        if log_content is not None:
+        # 如果进程活跃，尝试获取最新日志
+        if monitor.is_active:
+            # First try to get content from cache
+            if monitor.log_cache and monitor.log_cache.last_updated > datetime.now() - timedelta(seconds=30):
+                return jsonify({'log_content': monitor.log_cache.content})
+            
+            # If cache is old or doesn't exist, update it
+            log_content = update_log_cache(monitor)
+            if log_content is not None:
+                return jsonify({'log_content': log_content})
+            
+            # If updating cache failed, try to get just the last MAX_LOG_LENGTH lines
+            _, log_content = check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user, monitor.log_file_path)
             return jsonify({'log_content': log_content})
-        
-        # If updating cache failed, try to get just the last 10 lines
-        _, log_content = check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user, monitor.log_file_path)
-        return jsonify({'log_content': log_content})
+        else:
+            # 如果进程已停止，返回最后一次缓存的内容
+            if monitor.log_cache:
+                return jsonify({
+                    'log_content': monitor.log_cache.content,
+                    'status': 'inactive',
+                    'last_updated': monitor.log_cache.last_updated.strftime('%Y-%m-%d %H:%M:%S')
+                })
+            return jsonify({'log_content': '进程已停止，且没有日志缓存'})
     except Exception as e:
         logger.error(f"Error getting log content: {str(e)}")
         return jsonify({'error': f'获取日志内容失败: {str(e)}'}), 500

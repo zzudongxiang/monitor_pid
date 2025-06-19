@@ -150,7 +150,7 @@
                         </div>
                     </div>
                     <div class="log-container bg-dark" style="height: calc(100vh - 130px); overflow: auto;">
-                        <pre id="fullLogContent" class="text-light p-3" style="margin: 0; white-space: pre; font-family: monospace; font-size: 0.9em;"></pre>
+                        <pre id="fullLogContent" class="text-light p-3" style="margin: 0; white-space: pre; font-family: monospace; font-size: 0.9em; color: #FFF;"></pre>
                     </div>
                 </div>
             </div>
@@ -279,6 +279,10 @@
                             logElement.classList.add('text-danger');
                         } else {
                             logElement.textContent = data.log_content;
+                            if (data.status === 'inactive') {
+                                // 添加停止状态的提示
+                                logElement.textContent = `${data.log_content}\n\n[进程已停止，这是最后一次更新的日志内容 - ${data.last_updated}]`;
+                            }
                             logElement.classList.remove('text-muted', 'text-danger');
                         }
                     }
@@ -295,6 +299,10 @@
                             fullLogContent.classList.add('text-danger');
                         } else {
                             fullLogContent.textContent = data.log_content;
+                            if (data.status === 'inactive') {
+                                // 添加停止状态的提示
+                                fullLogContent.textContent = `${data.log_content}\n\n[进程已停止，这是最后一次更新的日志内容 - ${data.last_updated}]`;
+                            }
                             fullLogContent.classList.remove('text-muted', 'text-danger');
                         }
                     }
