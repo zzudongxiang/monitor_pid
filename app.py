@@ -6,7 +6,7 @@ import smtplib
 import logging
 import threading
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.header import Header
 from email.mime.text import MIMEText
 from flask_sqlalchemy import SQLAlchemy
@@ -32,6 +32,7 @@ db = SQLAlchemy(app)
 MAX_RETRIES = 3
 RETRY_DELAY = 10
 MONITOR_INTERVAL = 60
+MAX_LOG_LENGTH = 1000
 
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -47,18 +48,35 @@ class User(db.Model):
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
 
+class LogCache(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    monitor_id = db.Column(db.Integer, db.ForeignKey('monitor.id'), nullable=False)
+    content = db.Column(db.Text)  # Store the last MAX_LOG_LENGTH lines
+    last_updated = db.Column(db.DateTime, default=datetime.now)
+
+    def update_content(self, new_content):
+        """Update the cached content, keeping only the last MAX_LOG_LENGTH lines"""
+        if new_content:
+            lines = new_content.splitlines()
+            if len(lines) > MAX_LOG_LENGTH:
+                lines = lines[-MAX_LOG_LENGTH:]
+            self.content = '\n'.join(lines)
+        self.last_updated = datetime.now()
+
 class Monitor(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     pid = db.Column(db.String(20), nullable=False)
     alias = db.Column(db.String(100))  # Add alias field
     note = db.Column(db.Text)  # Add note field
     ssh_name = db.Column(db.String(50))
+    log_file_path = db.Column(db.String(500))  # Add log file path field
     is_active = db.Column(db.Boolean, default=True)
     last_check = db.Column(db.DateTime, default=datetime.now)
     created_at = db.Column(db.DateTime, default=datetime.now)
     start_time = db.Column(db.DateTime, default=datetime.now)
     end_time = db.Column(db.DateTime)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    log_cache = db.relationship('LogCache', backref='monitor', uselist=False, cascade='all, delete-orphan')
     # Add unique constraint for ssh_name and pid combination
     __table_args__ = (
         db.UniqueConstraint('ssh_name', 'pid', 'user_id', name='uix_monitor_ssh_pid_user'),
@@ -107,7 +125,63 @@ def get_ssh_command(ssh_name, user):
     except Exception as e:
         raise ValueError(f"Error processing SSH configuration: {str(e)}")
 
-def check_pid_alive(pid, ssh_name=None, user=None):
+def get_full_log_content(log_path, ssh_name=None, user=None):
+    """Get the full content of a log file, but limit to last 1000 lines"""
+    if not log_path:
+        return None
+    try:
+        if ssh_name:
+            cmd = get_ssh_command(ssh_name, user) + ["tail", "-n", MAX_LOG_LENGTH, log_path]
+        else:
+            cmd = ["tail", "-n", MAX_LOG_LENGTH, log_path]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode == 0:
+            return result.stdout.strip()
+        else:
+            logger.error(f"Error reading log file {log_path}: {result.stderr}")
+            return None
+    except Exception as e:
+        logger.error(f"Error reading log file {log_path}: {str(e)}")
+        return None
+
+def get_log_content(log_path, ssh_name=None, user=None):
+    """Get the last 10 lines of a log file for quick preview"""
+    if not log_path:
+        return f"not log_path: {log_path}"
+    try:
+        if ssh_name:
+            cmd = get_ssh_command(ssh_name, user) + ["tail", "-n", "10", log_path]
+        else:
+            cmd = ["tail", "-n", "10", log_path]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode == 0:
+            log_context = result.stdout.strip()
+            return log_context if log_context else "NULL"
+        else:
+            logger.error(f"Error reading log file {log_path}: {result.stderr}")
+            return f"Error reading log file {log_path}: {result.stderr}"
+    except Exception as e:
+        logger.error(f"Error reading log file {log_path}: {str(e)}")
+        return f"Error reading log file {log_path}: {str(e)}"
+
+def update_log_cache(monitor):
+    """Update the log cache for a monitor"""
+    if not monitor.log_file_path or not monitor.is_active:
+        return None
+    
+    try:
+        log_content = get_full_log_content(monitor.log_file_path, monitor.ssh_name, monitor.user)
+        if log_content is not None:
+            if monitor.log_cache is None:
+                monitor.log_cache = LogCache(monitor_id=monitor.id)
+            monitor.log_cache.update_content(log_content)
+            db.session.commit()
+            return log_content
+    except Exception as e:
+        logger.error(f"Error updating log cache for monitor {monitor.id}: {str(e)}")
+    return None
+
+def check_pid_alive(pid, ssh_name=None, user=None, log_path=None):
     for attempt in range(MAX_RETRIES):
         try:
             if ssh_name:
@@ -117,7 +191,11 @@ def check_pid_alive(pid, ssh_name=None, user=None):
             result = subprocess.run(cmd, capture_output=True, text=True)
             is_alive = result.stdout.strip() == "1"
             logger.info(f"{cmd} PID {pid} is {'alive' if is_alive else 'not alive'} (attempt {attempt + 1}/{MAX_RETRIES})")
-            return is_alive
+            
+            # Get log content if path is provided
+            log_content = get_log_content(log_path, ssh_name, user) if is_alive else None
+            
+            return is_alive, log_content
         except Exception as e:
             logger.error(f"Error checking pid {pid} (attempt {attempt + 1}/{MAX_RETRIES}): {str(e)}")
             if attempt < MAX_RETRIES - 1:  # If not the last attempt
@@ -125,8 +203,8 @@ def check_pid_alive(pid, ssh_name=None, user=None):
                 time.sleep(RETRY_DELAY)
             else:
                 logger.error(f"All {MAX_RETRIES} attempts failed for pid {pid}")
-                return None  # Return None to indicate all retries failed
-    return None  # This line should never be reached, but added for safety
+                return None, None  # Return None to indicate all retries failed
+    return None, None  # This line should never be reached, but added for safety
 
 def send_email(config, subject, content, recipient):
     try:
@@ -142,29 +220,19 @@ def send_email(config, subject, content, recipient):
     except Exception as e:
         logger.error(f"Failed to send email: {e}")
 
-def send_emails(config, subject, content, user_email):
-    if "mail_recver" in config["mail_config"]:
-        recvers = config["mail_config"]["mail_recver"]
-        for recver in recvers:
-            if re.match(r"^\w+(-+.\w+)*@\w+(-.\w+)*.\w+(-.\w+)*$", recver):
-                send_email(config, subject, content, recver)
-            else:
-                logger.info(f"{recver} is not a regular email address")
-    send_email(config, subject, content, user_email)
-
 def monitor_thread():
     while True:
         with app.app_context():
             monitors = Monitor.query.filter_by(is_active=True).all()
             config = load_config()
             for monitor in monitors:
-                is_alive = check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user)
+                is_alive, log_content = check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user, monitor.log_file_path)
                 monitor.last_check = datetime.now()
                 if is_alive is None:  # All retries failed
                     location = f"远程服务器{monitor.ssh_name}" if monitor.ssh_name else "本地"
                     subject = f"警告：{location}上的进程{monitor.pid}连接异常"
                     content = f"{location}上的进程{monitor.pid}连续{MAX_RETRIES}次检查失败，可能是网络连接问题，请检查！"
-                    send_emails(config, subject, content, monitor.user.email)
+                    send_email(config, subject, content, monitor.user.email)
                     monitor.is_active = False
                     monitor.end_time = datetime.now()
                     duration = monitor.end_time - monitor.start_time
@@ -180,9 +248,11 @@ def monitor_thread():
                              f"开始时间：{monitor.start_time.strftime('%Y-%m-%d %H:%M:%S')}\n" \
                              f"结束时间：{monitor.end_time.strftime('%Y-%m-%d %H:%M:%S')}\n" \
                              f"持续运行时间：{hours:.2f}小时"
-                    send_emails(config, subject, content, monitor.user.email)
+                    send_email(config, subject, content, monitor.user.email)
                     monitor.is_active = False
                     logger.info(f"进程 {monitor.pid} 已停止，设置 is_active=False")
+                else:  # Process is alive, update log cache
+                    update_log_cache(monitor)
                 db.session.commit()
         time.sleep(MONITOR_INTERVAL)  # Check every minute
 
@@ -222,7 +292,9 @@ def index():
             ssh_configs = json.loads(user.ssh_configs)
             logger.debug(f"Parsed SSH configs: {ssh_configs}")
             if isinstance(ssh_configs, dict):
-                ssh_names = list(ssh_configs.keys())
+                for key, value in ssh_configs.items():
+                    if "hidden" not in value or not value['hidden']:
+                        ssh_names.append(key)
                 logger.debug(f"SSH names: {ssh_names}")
         except (json.JSONDecodeError, AttributeError) as e:
             logger.error(f"Error parsing SSH configs: {str(e)}")
@@ -249,7 +321,7 @@ def add_monitor():
     pid = data.get('pid')
     ssh_name = data.get('ssh_name')
     alias = data.get('alias')  # Get alias from request
-    note = data.get('note')  # Get note from request
+    log_file_path = data.get('log_file_path')  # Get log file path from request
     if not pid:
         return jsonify({'error': 'PID is required'}), 400
     try:
@@ -273,11 +345,12 @@ def add_monitor():
                 existing.start_time = datetime.now()
                 existing.end_time = None
                 existing.alias = alias or existing.alias
-                existing.note = note  # Update note
+                existing.log_file_path = log_file_path  # Update log file path
                 db.session.commit()
                 return jsonify({'message': '监控已重新激活'})
-        # Check if process exists
-        if not check_pid_alive(pid, ssh_name, user):
+        # Check if process exists and get initial log content if path provided
+        is_alive, log_content = check_pid_alive(pid, ssh_name, user, log_file_path)
+        if not is_alive:
             location = f"远程服务器 {ssh_name}" if ssh_name else "本地"
             return jsonify({'error': f'在{location}上未找到进程 {pid}'}), 400
         # Generate default alias if not provided
@@ -287,7 +360,7 @@ def add_monitor():
             pid=pid,
             ssh_name=ssh_name,
             alias=alias,
-            note=note,  # Add note
+            log_file_path=log_file_path,  # Add log file path
             start_time=datetime.now(),
             user_id=user.id
         )
@@ -540,7 +613,7 @@ def refresh_all_monitors():
     monitors = Monitor.query.filter_by(user_id=user.id).all()
     for monitor in monitors:
         if monitor.is_active:
-            alive = check_pid_alive(monitor.pid, monitor.ssh_name, user)
+            alive, log_content = check_pid_alive(monitor.pid, monitor.ssh_name, user, monitor.log_file_path)
             monitor.last_check = datetime.now()
             if alive is None:
                 monitor.is_active = False
@@ -572,11 +645,42 @@ def update_monitor_note(monitor_id):
         logger.error(f"更新备注失败: {str(e)}")
         return jsonify({'error': f'更新备注失败: {str(e)}'}), 500
 
+@app.route('/get_log_content/<int:monitor_id>', methods=['GET'])
+def get_monitor_log_content(monitor_id):
+    if 'user_id' not in session:
+        return jsonify({'error': '请先登录'}), 401
+    monitor = db.session.get(Monitor, monitor_id)
+    if not monitor:
+        return jsonify({'error': '监控不存在'}), 404
+    if monitor.user_id != session['user_id']:
+        return jsonify({'error': '无权操作此监控'}), 403
+    
+    if not monitor.log_file_path or not monitor.is_active:
+        return jsonify({'log_content': None})
+    
+    try:
+        # First try to get content from cache
+        if monitor.log_cache and monitor.log_cache.last_updated > datetime.now() - timedelta(seconds=30):
+            return jsonify({'log_content': monitor.log_cache.content})
+        
+        # If cache is old or doesn't exist, update it
+        log_content = update_log_cache(monitor)
+        if log_content is not None:
+            return jsonify({'log_content': log_content})
+        
+        # If updating cache failed, try to get just the last 10 lines
+        _, log_content = check_pid_alive(monitor.pid, monitor.ssh_name, monitor.user, monitor.log_file_path)
+        return jsonify({'log_content': log_content})
+    except Exception as e:
+        logger.error(f"Error getting log content: {str(e)}")
+        return jsonify({'error': f'获取日志内容失败: {str(e)}'}), 500
+
 if __name__ == '__main__':
     config = load_config()
     MAX_RETRIES = config['system']['max_retries']
     RETRY_DELAY = config['system']['retry_delay']
     MONITOR_INTERVAL = config['system']['monitor_interval']
+    MAX_LOG_LENGTH = config['system']['max_log_length']
     with app.app_context():
         try:
             # 尝试创建所有表

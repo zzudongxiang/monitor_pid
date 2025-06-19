@@ -40,7 +40,6 @@
                     <div class="col-md-2">
                         <label for="ssh_name" class="form-label">服务器地址</label>
                         <select class="form-select" id="ssh_name">
-                            <option value="">本地</option>
                             {% if ssh_names %}
                                 {% for ssh_name in ssh_names %}
                                 <option value="{{ ssh_name }}">{{ ssh_name }}</option>
@@ -57,8 +56,8 @@
                         <input type="text" class="form-control" id="alias" placeholder="留空将自动生成">
                     </div>
                     <div class="col-md-3">
-                        <label for="note" class="form-label">备注 (可选)</label>
-                        <input type="text" class="form-control" id="note" placeholder="添加备注信息">
+                        <label for="log_file_path" class="form-label">日志文件路径 (可选)</label>
+                        <input type="text" class="form-control" id="log_file_path" placeholder="/path/to/log/file">
                     </div>
                     <div class="col-md-1">
                         <label class="form-label">&nbsp;</label>
@@ -97,6 +96,18 @@
                             {% set hours = duration.total_seconds() / 3600 %}
                             ({{ "%.2f"|format(hours) }}小时)
                             {% endif %}<br>
+                            {% if monitor.log_file_path %}
+                            <strong>日志文件：</strong>
+                            {{ monitor.log_file_path }}
+                            <button class="btn btn-sm btn-link" onclick="showFullLog({{ monitor.id }}, '{{ monitor.log_file_path }}')">
+                                <i class="bi bi-arrows-fullscreen"></i>全屏
+                            </button>
+                            <br>
+                            <div class="log-content mt-2 bg-light p-2 rounded" style="max-height: 200px; overflow-y: auto; font-family: monospace; font-size: 0.85em;">
+                                <pre id="log-content-{{ monitor.id }}" style="margin: 0; white-space: pre-wrap;"></pre>
+                            </div>
+                            <br>
+                            {% endif %}
                             <strong>进程备注：</strong>
                             <span class="note-text" id="note-text-{{ monitor.id }}">{{ monitor.note or '无' }}</span>
                             <button class="btn btn-sm btn-link edit-note" onclick="editNote({{ monitor.id }})">
@@ -115,6 +126,34 @@
                 </div>
             </div>
             {% endfor %}
+        </div>
+    </div>
+
+    <!-- Full Screen Log Modal -->
+    <div class="modal fade" id="fullLogModal" tabindex="-1" aria-labelledby="fullLogModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-fullscreen">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="fullLogModalLabel">日志预览</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body p-0">
+                    <div class="d-flex justify-content-between align-items-center bg-light p-2 border-bottom">
+                        <div>
+                            <span class="me-3">路径: <span id="fullLogPath" class="font-monospace"></span></span>
+                            <span>监控ID: <span id="fullLogMonitorId" class="font-monospace"></span></span>
+                        </div>
+                        <div>
+                            <button class="btn btn-sm btn-primary" onclick="updateFullLog()">
+                                <i class="bi bi-arrow-clockwise"></i> 刷新
+                            </button>
+                        </div>
+                    </div>
+                    <div class="log-container bg-dark" style="height: calc(100vh - 130px); overflow: auto;">
+                        <pre id="fullLogContent" class="text-light p-3" style="margin: 0; white-space: pre; font-family: monospace; font-size: 0.9em;"></pre>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -224,12 +263,92 @@
         setInterval(updateRunningTimes, 1000);
         updateRunningTimes(); // 立即执行一次
 
+        // 更新日志内容的函数
+        async function updateLogContent(monitorId) {
+            try {
+                const response = await fetch(`/get_log_content/${monitorId}`);
+                const data = await response.json();
+                if (response.ok) {
+                    const logElement = document.getElementById(`log-content-${monitorId}`);
+                    if (logElement) {
+                        if (!data.log_content) {
+                            logElement.textContent = '日志内容为空';
+                            logElement.classList.add('text-muted');
+                        } else if (data.log_content.startsWith('Error reading log file')) {
+                            logElement.textContent = '无法读取日志文件，请检查文件路径是否正确';
+                            logElement.classList.add('text-danger');
+                        } else {
+                            logElement.textContent = data.log_content;
+                            logElement.classList.remove('text-muted', 'text-danger');
+                        }
+                    }
+                    // 如果全屏模态框正在显示且显示的是当前监控的日志，也更新模态框中的内容
+                    const fullLogModal = document.getElementById('fullLogModal');
+                    if (fullLogModal.classList.contains('show') && 
+                        document.getElementById('fullLogMonitorId').textContent === monitorId.toString()) {
+                        const fullLogContent = document.getElementById('fullLogContent');
+                        if (!data.log_content) {
+                            fullLogContent.textContent = '日志内容为空';
+                            fullLogContent.classList.add('text-muted');
+                        } else if (data.log_content.startsWith('Error reading log file')) {
+                            fullLogContent.textContent = '无法读取日志文件，请检查文件路径是否正确';
+                            fullLogContent.classList.add('text-danger');
+                        } else {
+                            fullLogContent.textContent = data.log_content;
+                            fullLogContent.classList.remove('text-muted', 'text-danger');
+                        }
+                    }
+                } else {
+                    console.error(`Error fetching log content: ${data.error}`);
+                }
+            } catch (error) {
+                console.error(`Error updating log content for monitor ${monitorId}:`, error);
+            }
+        }
+
+        // 显示全屏日志的函数
+        function showFullLog(monitorId, logPath) {
+            const logContent = document.getElementById(`log-content-${monitorId}`).textContent;
+            
+            document.getElementById('fullLogPath').textContent = logPath;
+            document.getElementById('fullLogMonitorId').textContent = monitorId;
+            document.getElementById('fullLogContent').textContent = logContent;
+            
+            // 复制原始日志框的样式类到全屏日志框
+            const originalLogElement = document.getElementById(`log-content-${monitorId}`);
+            const fullLogContent = document.getElementById('fullLogContent');
+            fullLogContent.className = originalLogElement.className;
+            
+            const modal = new bootstrap.Modal(document.getElementById('fullLogModal'));
+            modal.show();
+        }
+
+        // 手动更新全屏日志内容
+        function updateFullLog() {
+            const monitorId = document.getElementById('fullLogMonitorId').textContent;
+            if (monitorId) {
+                updateLogContent(parseInt(monitorId));
+            }
+        }
+
+        // 定期更新所有监控的日志内容
+        function updateAllLogs() {
+            document.querySelectorAll('[id^="log-content-"]').forEach(element => {
+                const monitorId = element.id.split('-')[2];
+                updateLogContent(monitorId);
+            });
+        }
+
+        // 每30秒更新一次日志内容
+        setInterval(updateAllLogs, 30000);
+        updateAllLogs(); // 立即执行一次
+
         document.getElementById('addMonitorForm').addEventListener('submit', async (e) => {
             e.preventDefault();
             const pid = document.getElementById('pid').value;
             const ssh_name = document.getElementById('ssh_name').value;
             const alias = document.getElementById('alias').value;
-            const note = document.getElementById('note').value;
+            const log_file_path = document.getElementById('log_file_path').value;
 
             // Disable all buttons
             const allButtons = document.querySelectorAll('button');
@@ -246,7 +365,7 @@
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ pid, ssh_name, alias, note }),
+                    body: JSON.stringify({ pid, ssh_name, alias, log_file_path }),
                 });
                 const data = await response.json();
                 if (response.ok) {

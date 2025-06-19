@@ -2,7 +2,8 @@
     "system": {
         "monitor_interval": 60,
         "max_retries": 3,
-        "retry_delay": 10
+        "retry_delay": 10,
+        "max_log_length": 1000
     },
     "mail_config": {
         "mail_sender": "sender@mail.com",
